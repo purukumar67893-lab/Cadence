@@ -1,0 +1,165 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'timezone', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'timezone', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.timezone is string
+        && data.timezone.size() >= 2
+        && data.timezone.size() <= 64
+        && data.timezone.matches('^[a-zA-Z0-9_/+\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsageSnapshot(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'dailyLimit',
+          'usedCredits',
+          'remainingCredits',
+          'dateKey',
+          'timezone',
+          'nextResetAtMs',
+          'lastResetAtMs',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'dailyLimit',
+          'usedCredits',
+          'remainingCredits',
+          'dateKey',
+          'timezone',
+          'nextResetAtMs',
+          'lastResetAtMs',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.dailyLimit is int
+        && data.dailyLimit == 15
+        && data.usedCredits is int
+        && data.usedCredits >= 0
+        && data.usedCredits <= data.dailyLimit
+        && data.remainingCredits is int
+        && data.remainingCredits == (data.dailyLimit - data.usedCredits)
+        && data.dateKey is string
+        && data.dateKey.size() == 10
+        && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.timezone is string
+        && data.timezone.size() >= 2
+        && data.timezone.size() <= 64
+        && data.timezone.matches('^[a-zA-Z0-9_/+\\-]+$')
+        && data.nextResetAtMs is int
+        && data.nextResetAtMs > 0
+        && data.lastResetAtMs is int
+        && data.lastResetAtMs >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    // Owner-isolated user profile & timezone preferences
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['timezone', 'displayName', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Daily usage snapshot subcollection (Master Gate checks parent profile exists)
+      match /usage/{usageId} {
+        allow get: if isValidId(userId)
+          && isValidId(usageId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isOwner(userId)
+          && resource.data.uid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(usageId)
+          && usageId == 'daily'
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUsageSnapshot(incoming(), userId)
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(usageId)
+          && usageId == 'daily'
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUsageSnapshot(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().dailyLimit == existing().dailyLimit
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'usedCredits',
+            'remainingCredits',
+            'dateKey',
+            'timezone',
+            'nextResetAtMs',
+            'lastResetAtMs',
+            'updatedAt'
+          ]);
+
+        allow delete: if false;
+      }
+    }
+  }
+}

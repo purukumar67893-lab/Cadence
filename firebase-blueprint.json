@@ -1,0 +1,123 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account profile and configured timezone for daily usage resets.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication user UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified user email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in the studio dashboard.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "timezone": {
+          "type": "string",
+          "description": "IANA timezone identifier for 12:00 AM daily credit resets.",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_/+\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "email", "displayName", "timezone", "createdAt", "updatedAt"]
+    },
+    "UsageSnapshot": {
+      "title": "UsageSnapshot",
+      "description": "Synchronized daily credit ledger snapshot mirrored per user across devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dailyLimit": {
+          "type": "integer",
+          "description": "Fixed daily AI generation allowance."
+        },
+        "usedCredits": {
+          "type": "integer",
+          "description": "Number of AI generation credits consumed in the current day."
+        },
+        "remainingCredits": {
+          "type": "integer",
+          "description": "Remaining AI generation credits before midnight reset."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Calendar day key YYYY-MM-DD in the user's configured timezone.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "timezone": {
+          "type": "string",
+          "description": "Configured IANA timezone for midnight reset.",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_/+\\-]+$"
+        },
+        "nextResetAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the upcoming 12:00 AM reset."
+        },
+        "lastResetAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the most recent midnight reset."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest sync."
+        }
+      },
+      "required": [
+        "uid",
+        "dailyLimit",
+        "usedCredits",
+        "remainingCredits",
+        "dateKey",
+        "timezone",
+        "nextResetAtMs",
+        "lastResetAtMs",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile and configured reset timezone."
+    },
+    "/users/{userId}/usage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageSnapshot" },
+      "description": "Per-user daily usage and midnight reset snapshot."
+    }
+  }
+}
