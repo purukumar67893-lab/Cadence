@@ -253,13 +253,15 @@ export function AudioPlayerBar({
               <span>
                 {track.mode === 'sfx'
                   ? 'Sound FX'
-                  : track.mode === 'changer'
-                    ? 'Voice Change'
-                    : track.mode === 'dubbing'
-                      ? 'Dubbing'
-                      : track.model === 'gemini-3.8-flash-tts'
-                        ? 'Expressive'
-                        : 'Flash Lite'}
+                  : track.mode === 'podcast'
+                    ? 'Podcast'
+                    : track.mode === 'changer'
+                      ? 'Voice Change'
+                      : track.mode === 'dubbing'
+                        ? 'Dubbing'
+                        : track.model === 'gemini-3.8-flash-tts'
+                          ? 'Expressive'
+                          : 'Flash Lite'}
               </span>
             </div>
           </div>

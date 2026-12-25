@@ -17,6 +17,7 @@ const BREADCRUMBS: Record<StudioView, { group: string; page: string }> = {
   design: { group: 'Main', page: 'Voice Design' },
   dubbing: { group: 'Main', page: 'Dubbing Studio' },
   sfx: { group: 'Main', page: 'Sound Effects' },
+  'podcast-studio': { group: 'Main', page: 'Podcast Studio' },
   effects: { group: 'Main', page: 'Audio Studio' },
   projects: { group: 'Creative Studio', page: 'Projects' },
   stories: { group: 'Creative Studio', page: 'Stories' },

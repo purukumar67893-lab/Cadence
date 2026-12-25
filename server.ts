@@ -861,6 +861,8 @@ async function startServer() {
     "/api/stt/transcribe",
     "/api/history",
     "/api/audiobooks/export",
+    "/api/podcast/enhance",
+    "/api/podcast/export",
   ]);
   app.use((req, res, next) => {
     const normalizedPath = req.path.length > 1 ? req.path.replace(/\/+$/, "") : req.path;
@@ -1434,8 +1436,30 @@ async function startServer() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
       appType: "spa",
+    });
+    app.get("/@vite/client", async (_req: Request, res: Response, next: express.NextFunction) => {
+      try {
+        const transformed = await vite.transformRequest("/@vite/client");
+        if (!transformed?.code) {
+          next();
+          return;
+        }
+        const patched = transformed.code.replace(
+          "transport.connect(createHMRHandler(handleMessage));",
+          "/* HMR WebSocket disabled */"
+        );
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {

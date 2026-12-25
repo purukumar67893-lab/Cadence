@@ -15,6 +15,13 @@ import {
   type MixClipInput,
 } from "./audioProcessor.ts";
 import {
+  enhancePodcastAudio,
+  exportPodcastAudio,
+  type PodcastBitrate,
+  type PodcastEnhancementInput,
+  type PodcastExportFormat,
+} from "./podcastProcessor.ts";
+import {
   createVoiceProfileRecord,
   deleteAudioPreset,
   deleteAudiobookProject,
@@ -1522,6 +1529,86 @@ Ensure startSec and endSec are monotonically increasing numeric timestamps in se
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : "Sound effect synthesis failed.",
+      });
+    }
+  });
+
+  // ── Podcast Voice Editing & Enhancement Studio (Real FFmpeg DSP) ──
+  router.post("/podcast/enhance", largeJson, async (req: Request, res: Response) => {
+    try {
+      const { audioBase64, mimeType, settings, outputFormat, bitrate } = (req.body || {}) as {
+        audioBase64?: string;
+        mimeType?: string;
+        settings?: PodcastEnhancementInput;
+        outputFormat?: PodcastExportFormat;
+        bitrate?: PodcastBitrate;
+      };
+      if (!audioBase64 || typeof audioBase64 !== "string") {
+        res.status(400).json({ error: "Please record or upload an audio clip first." });
+        return;
+      }
+      const result = await enhancePodcastAudio({
+        audioBase64,
+        mimeType,
+        settings: settings && typeof settings === "object" ? settings : {},
+        outputFormat,
+        bitrate,
+      });
+      res.json({
+        audioBase64: result.buffer.toString("base64"),
+        mimeType: result.mimeType,
+        ext: result.ext,
+        durationSeconds: result.durationSeconds,
+        appliedStages: result.appliedStages,
+        sizeBytes: result.buffer.length,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Could not enhance audio clip.",
+      });
+    }
+  });
+
+  router.post("/podcast/export", largeJson, async (req: Request, res: Response) => {
+    try {
+      const { audioBase64, mimeType, outputFormat, bitrate, applyEffects, settings } = (req.body || {}) as {
+        audioBase64?: string;
+        mimeType?: string;
+        outputFormat?: PodcastExportFormat;
+        bitrate?: PodcastBitrate;
+        applyEffects?: boolean;
+        settings?: PodcastEnhancementInput;
+      };
+      if (!audioBase64 || typeof audioBase64 !== "string") {
+        res.status(400).json({ error: "Please record or upload an audio clip to export." });
+        return;
+      }
+      const safeFormat: PodcastExportFormat =
+        outputFormat === "mp3" || outputFormat === "m4a" || outputFormat === "wav24" || outputFormat === "wav"
+          ? outputFormat
+          : "mp3";
+      const safeBitrate: PodcastBitrate =
+        bitrate === 128 || bitrate === 192 || bitrate === 256 || bitrate === 320
+          ? bitrate
+          : 192;
+      const result = await exportPodcastAudio({
+        audioBase64,
+        mimeType,
+        outputFormat: safeFormat,
+        bitrate: safeBitrate,
+        applyEffects: Boolean(applyEffects),
+        settings: settings && typeof settings === "object" ? settings : undefined,
+      });
+      res.json({
+        audioBase64: result.buffer.toString("base64"),
+        mimeType: result.mimeType,
+        ext: result.ext,
+        durationSeconds: result.durationSeconds,
+        sizeBytes: result.buffer.length,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Could not export audio file.",
       });
     }
   });

@@ -8,6 +8,7 @@ import { DialogueStudioView } from './components/DialogueStudioView';
 import { DubbingStudioView } from './components/DubbingStudioView';
 import { HistoryView } from './components/HistoryView';
 import { MyVoicesView } from './components/MyVoicesView';
+import { PodcastStudioView } from './components/PodcastStudioView';
 import { ProjectsView } from './components/ProjectsView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
@@ -785,6 +786,8 @@ export default function App() {
       setActiveView('dubbing');
     } else if (track.mode === 'sfx') {
       setActiveView('sfx');
+    } else if (track.mode === 'podcast') {
+      setActiveView('podcast-studio');
     } else if (track.mode === 'effects') {
       setActiveView('effects');
     } else if (track.mode === 'story') {
@@ -897,6 +900,13 @@ export default function App() {
               isSignedIn={true}
               getAuthHeaders={getAuthHeaders}
               onPromptSignIn={noop}
+            />
+          )}
+
+          {activeView === 'podcast-studio' && (
+            <PodcastStudioView
+              historyItems={history}
+              onSaveToHistory={pushGeneratedTrack}
             />
           )}
 

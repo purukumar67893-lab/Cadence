@@ -11,6 +11,7 @@ import {
   Layers,
   Library,
   MessageSquareText,
+  Mic2,
   Play,
   RefreshCw,
   Settings,
@@ -110,6 +111,12 @@ const CREATIVE_WORKSPACES: Array<{
   description: string;
   icon: typeof AudioLines;
 }> = [
+  {
+    id: 'podcast-studio',
+    title: 'Podcast Studio',
+    description: 'CapCut-style voice enhancement, 10-band EQ, A/B compare & 24-bit export.',
+    icon: Mic2,
+  },
   {
     id: 'effects',
     title: 'Audio Studio',

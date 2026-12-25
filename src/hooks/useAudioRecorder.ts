@@ -11,6 +11,7 @@ export function useAudioRecorder({
   onError,
 }: UseAudioRecorderOptions) {
   const [isRecording, setIsRecording] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [level, setLevel] = useState(0);
 
@@ -25,6 +26,8 @@ export function useAudioRecorder({
   const rafRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
   const usingPcmFallbackRef = useRef(false);
+  const isPausedRef = useRef(false);
+  const discardOnStopRef = useRef(false);
   const completeCbRef = useRef(onRecordingComplete);
   const errorCbRef = useRef(onError);
 
@@ -69,6 +72,8 @@ export function useAudioRecorder({
       streamRef.current = null;
     }
     recorderRef.current = null;
+    isPausedRef.current = false;
+    setIsPaused(false);
     setLevel(0);
   }, []);
 
@@ -121,6 +126,9 @@ export function useAudioRecorder({
         },
       });
       streamRef.current = stream;
+      discardOnStopRef.current = false;
+      isPausedRef.current = false;
+      setIsPaused(false);
 
       // Setup live mic level metering & PCM WAV fallback buffer
       const AudioCtx =
@@ -144,14 +152,18 @@ export function useAudioRecorder({
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
       const tickLevel = () => {
         if (!analyserRef.current) return;
-        analyserRef.current.getByteTimeDomainData(dataArray);
-        let sumSq = 0;
-        for (let i = 0; i < dataArray.length; i++) {
-          const norm = (dataArray[i] - 128) / 128;
-          sumSq += norm * norm;
+        if (isPausedRef.current) {
+          setLevel(0);
+        } else {
+          analyserRef.current.getByteTimeDomainData(dataArray);
+          let sumSq = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            const norm = (dataArray[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / dataArray.length);
+          setLevel(Math.min(1, rms * 3.5));
         }
-        const rms = Math.sqrt(sumSq / dataArray.length);
-        setLevel(Math.min(1, rms * 3.5));
         rafRef.current = requestAnimationFrame(tickLevel);
       };
       rafRef.current = requestAnimationFrame(tickLevel);
@@ -181,7 +193,7 @@ export function useAudioRecorder({
             : new MediaRecorder(stream);
 
           recorder.ondataavailable = (ev) => {
-            if (ev.data && ev.data.size > 0) {
+            if (ev.data && ev.data.size > 0 && !discardOnStopRef.current) {
               mediaChunksRef.current.push(ev.data);
             }
           };
@@ -191,6 +203,7 @@ export function useAudioRecorder({
           };
 
           recorder.onstop = async () => {
+            const shouldDiscard = discardOnStopRef.current;
             const sampleRate = ctx.sampleRate || 44100;
             const pcmBackup = pcmChunksRef.current.slice();
             const mediaChunks = mediaChunksRef.current.slice();
@@ -198,6 +211,10 @@ export function useAudioRecorder({
             const forceFallback = usingPcmFallbackRef.current;
 
             cleanupResources();
+            if (shouldDiscard) {
+              discardOnStopRef.current = false;
+              return;
+            }
 
             let finalBlob: Blob | null = null;
             let filename = `recording-${Date.now()}.wav`;
@@ -243,6 +260,7 @@ export function useAudioRecorder({
         const processor = ctx.createScriptProcessor(4096, 1, 1);
         processorRef.current = processor;
         processor.onaudioprocess = (ev) => {
+          if (isPausedRef.current) return;
           const input = ev.inputBuffer.getChannelData(0);
           pcmChunksRef.current.push(new Float32Array(input));
         };
@@ -257,7 +275,9 @@ export function useAudioRecorder({
       setSeconds(0);
       setIsRecording(true);
       timerRef.current = window.setInterval(() => {
-        setSeconds((s) => s + 1);
+        if (!isPausedRef.current) {
+          setSeconds((s) => s + 1);
+        }
       }, 1000);
     } catch (err) {
       cleanupResources();
@@ -265,8 +285,39 @@ export function useAudioRecorder({
     }
   }, [cleanupResources, isRecording]);
 
+  const pauseRecording = useCallback(() => {
+    if (!isRecording || isPausedRef.current) return;
+    isPausedRef.current = true;
+    setIsPaused(true);
+    setLevel(0);
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state === 'recording' && typeof recorder.pause === 'function') {
+      try {
+        recorder.pause();
+      } catch {
+        // Fallback relies on isPausedRef
+      }
+    }
+  }, [isRecording]);
+
+  const resumeRecording = useCallback(() => {
+    if (!isRecording || !isPausedRef.current) return;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state === 'paused' && typeof recorder.resume === 'function') {
+      try {
+        recorder.resume();
+      } catch {
+        // Fallback relies on isPausedRef
+      }
+    }
+  }, [isRecording]);
+
   const stopRecording = useCallback(() => {
     if (!isRecording) return;
+    isPausedRef.current = false;
+    setIsPaused(false);
     setIsRecording(false);
 
     if (timerRef.current !== null) {
@@ -297,11 +348,40 @@ export function useAudioRecorder({
     void completeCbRef.current(wavBlob, `recording-${Date.now()}.wav`);
   }, [cleanupResources, isRecording]);
 
+  const discardRecording = useCallback(() => {
+    if (!isRecording) return;
+    discardOnStopRef.current = true;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    setIsRecording(false);
+    setSeconds(0);
+
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        cleanupResources();
+      }
+      return;
+    }
+    cleanupResources();
+  }, [cleanupResources, isRecording]);
+
   return {
     isRecording,
+    isPaused,
     seconds,
     level,
     startRecording,
+    pauseRecording,
+    resumeRecording,
     stopRecording,
+    discardRecording,
   };
 }
