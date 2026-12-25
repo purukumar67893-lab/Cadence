@@ -1,6 +1,6 @@
 {
   "name": "Cadence",
   "description": "AI Speech Synthesis, Voice Design, and Text-to-Speech Studio with REST API",
-  "requestFramePermissions": ["microphone"],
+  "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
