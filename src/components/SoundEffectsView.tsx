@@ -228,7 +228,7 @@ export function SoundEffectsView({ onPlayGeneratedAudio }: SoundEffectsViewProps
             type="button"
             onClick={handleGenerate}
             disabled={isGenerating}
-            className="h-11 px-6 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-45 text-white font-display text-sm font-semibold inline-flex items-center gap-2"
+            className="h-11 px-6 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white font-display text-sm font-semibold inline-flex items-center gap-2 transition-colors"
           >
             {isGenerating ? (
               <>

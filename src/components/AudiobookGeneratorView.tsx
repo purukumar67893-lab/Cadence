@@ -11,6 +11,7 @@ import {
   Scissors,
   Trash2,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import { EMOTION_OPTIONS } from '../data/voices';
 import type {
@@ -392,7 +393,7 @@ export function AudiobookGeneratorView({
                   type="button"
                   onClick={handleAutoSplit}
                   disabled={isSplitting || !storyInput.trim()}
-                  className="h-8 px-3 rounded-lg bg-zinc-900 dark:bg-violet-600 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-45"
+                  className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 transition-colors"
                 >
                   {isSplitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Scissors className="w-3.5 h-3.5" />}
                   <span>Auto-Split Chapters</span>
@@ -440,9 +441,9 @@ export function AudiobookGeneratorView({
                 type="button"
                 onClick={handleGenerateAll}
                 disabled={isGeneratingAll || chapters.length === 0}
-                className="h-8 px-3.5 rounded-lg bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45"
+                className="h-9 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 text-white font-display text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 transition-colors"
               >
-                {isGeneratingAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3 h-3 fill-current" />}
+                {isGeneratingAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
                 <span>Generate All Chapters</span>
               </button>
             </div>
@@ -502,12 +503,12 @@ export function AudiobookGeneratorView({
                     type="button"
                     onClick={() => generateChapter(ch)}
                     disabled={ch.status === 'generating' || !ch.text.trim()}
-                    className="h-9 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
+                    className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45 transition-colors"
                   >
                     {ch.status === 'generating' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
-                      <Play className="w-3 h-3 fill-current" />
+                      <Wand2 className="w-3.5 h-3.5" />
                     )}
                     <span>{ch.audioBase64 ? 'Regenerate' : 'Generate'}</span>
                   </button>

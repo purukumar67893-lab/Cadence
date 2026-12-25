@@ -10,6 +10,7 @@ import {
   Square,
   Trash2,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import { useAudioRecorder } from '../hooks/useAudioRecorder';
 import type { GeneratedAudioItem, StudioVoice } from '../types/studio';
@@ -374,7 +375,7 @@ export function VoiceChangerView({
                 type="button"
                 onClick={() => handleTransform(false)}
                 disabled={isTransforming || !sourceBase64}
-                className="flex-1 min-w-[200px] h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-45 text-white font-display text-sm font-semibold inline-flex items-center justify-center gap-2"
+                className="flex-1 min-w-[200px] h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white font-display text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
               >
                 {isTransforming ? (
                   <>
@@ -384,24 +385,13 @@ export function VoiceChangerView({
                 ) : (
                   <>
                     <RefreshCw className="w-4 h-4" />
-                    <span>{isSignedIn ? `Convert to ${selectedVoice.name}` : 'Sign In & Convert'}</span>
+                    <span>{`Convert to ${selectedVoice.name}`}</span>
                   </>
                 )}
               </button>
-
-              {transcriptText.trim() && (
-                <button
-                  type="button"
-                  onClick={() => handleTransform(true)}
-                  disabled={isTransforming}
-                  className="h-11 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-45 whitespace-nowrap"
-                >
-                  Re-voice Edited Text
-                </button>
-              )}
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between text-xs">
                 <label htmlFor="vc-transcript" className="font-medium text-zinc-500 dark:text-zinc-400">
                   Detected Speech (editable)
@@ -424,6 +414,26 @@ export function VoiceChangerView({
                 placeholder="Transcribed speech from your uploaded or recorded audio appears here..."
                 className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950 text-sm text-zinc-950 dark:text-zinc-100 resize-y"
               />
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleTransform(true)}
+                  disabled={isTransforming || !transcriptText.trim()}
+                  className="h-10 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white font-display text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  {isTransforming ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Re-voicing...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Wand2 className="w-4 h-4" />
+                      <span>Re-voice Edited Text</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {resultBase64 && (

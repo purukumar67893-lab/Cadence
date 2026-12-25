@@ -109,14 +109,44 @@ function normalizeGeminiVoice(raw?: string): GeminiVoiceName {
 
 function extractInteractionText(interaction: unknown): string {
   const obj = interaction as {
+    output_text?: string;
+    text?: string;
+    steps?: Array<{
+      type?: string;
+      content?: Array<{ type?: string; text?: string }>;
+    }>;
     outputs?: Array<{ type?: string; text?: string }>;
   };
+
+  if (typeof obj?.output_text === "string" && obj.output_text.trim()) {
+    return obj.output_text.trim();
+  }
+
+  if (Array.isArray(obj?.steps)) {
+    const stepTexts: string[] = [];
+    for (const step of obj.steps) {
+      if (step?.type === "model_output" && Array.isArray(step.content)) {
+        for (const block of step.content) {
+          if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
+            stepTexts.push(block.text);
+          }
+        }
+      }
+    }
+    if (stepTexts.length > 0) return stepTexts.join("\n").trim();
+  }
+
   if (Array.isArray(obj?.outputs)) {
     const texts = obj.outputs
-      .filter((o) => o && typeof o.text === "string")
+      .filter((o) => o && typeof o.text === "string" && o.text.trim())
       .map((o) => o.text as string);
     if (texts.length > 0) return texts.join("\n").trim();
   }
+
+  if (typeof obj?.text === "string" && obj.text.trim()) {
+    return obj.text.trim();
+  }
+
   return "";
 }
 
@@ -205,7 +235,7 @@ function paramStr(val: string | string[] | undefined): string {
 
 export function createStudioRouter(deps: StudioRoutesDeps) {
   const router = express.Router();
-  const largeJson = express.json({ limit: "25mb" });
+  const largeJson = express.json({ limit: "50mb" });
 
   // ── Engine Status (100% honest probe) ──
   router.get("/engines/status", async (_req: Request, res: Response) => {
@@ -939,6 +969,7 @@ User voice description: "${cleanPrompt}"`,
 Ensure startSec and endSec are monotonically increasing numeric timestamps in seconds matching the speech timing.`,
           },
         ],
+        store: false,
       });
 
       const raw = extractInteractionText(interaction);
@@ -1304,6 +1335,7 @@ Ensure startSec and endSec are monotonically increasing numeric timestamps in se
               text: "Transcribe ONLY the exact spoken words verbatim in their original language. Return plain text only, with no quotes or commentary.",
             },
           ],
+          store: false,
         });
         spokenText = extractInteractionText(interaction).trim();
         if (!spokenText) {
@@ -1408,6 +1440,7 @@ Ensure startSec and endSec are monotonically increasing numeric timestamps in se
                 text: 'Transcribe the spoken speech verbatim and identify its language. Return ONLY raw JSON: {"sourceLanguage":"language name","text":"verbatim transcript"}',
               },
             ],
+            store: false,
           });
           const raw = extractInteractionText(interaction);
           const parsed = extractJsonObject<{ sourceLanguage?: string; text?: string }>(raw);

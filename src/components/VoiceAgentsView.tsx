@@ -539,10 +539,10 @@ export function VoiceAgentsView({
               <button
                 type="submit"
                 disabled={isSending || !input.trim()}
-                className="h-10 px-4 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 disabled:opacity-45 transition-colors text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="h-10 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 text-white disabled:opacity-45 transition-colors text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>{isSignedIn ? 'Send' : 'Sign In'}</span>
+                <span>Send</span>
               </button>
             </form>
           </div>

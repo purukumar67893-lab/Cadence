@@ -5,6 +5,7 @@ import {
   Loader2,
   Plus,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import {
   ACCENT_OPTIONS,
@@ -469,31 +470,24 @@ export function DialogueStudioView({
         </div>
 
         <div className="p-5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 shrink-0 space-y-2.5">
-          {!isSignedIn ? (
-            <button
-              type="button"
-              onClick={onPromptSignIn}
-              className="w-full h-11 px-4 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors font-display text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
-            >
-              <span>Sign In to Generate Dialogue</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onGenerateDialogue}
-              disabled={isGenerating || totalChars === 0}
-              className="w-full h-11 px-4 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 disabled:opacity-45 transition-colors font-display text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
-            >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Synthesizing Dialogue...</span>
-                </>
-              ) : (
+          <button
+            type="button"
+            onClick={onGenerateDialogue}
+            disabled={isGenerating || totalChars === 0}
+            className="w-full h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white transition-colors font-display text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
+          >
+            {isGenerating ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Synthesizing Dialogue...</span>
+              </>
+            ) : (
+              <>
+                <Wand2 className="w-4 h-4" />
                 <span>Generate Dialogue</span>
-              )}
-            </button>
-          )}
+              </>
+            )}
+          </button>
         </div>
       </aside>
     </div>

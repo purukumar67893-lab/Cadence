@@ -523,36 +523,27 @@ export function TextToSpeechView({
 
       {/* Bottom Generate CTA */}
       <div className="p-5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 shrink-0 space-y-2.5">
-        {!isSignedIn ? (
-          <button
-            type="button"
-            onClick={onPromptSignIn}
-            className="w-full h-11 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 text-white transition-colors font-display text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
-          >
-            <span>Sign In to Generate Speech</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onGenerate}
-            disabled={isGenerating || !text.trim()}
-            className="w-full h-11 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 disabled:pointer-events-none text-white transition-colors font-display text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
-          >
-            {isGenerating ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Synthesizing Audio...</span>
-              </>
-            ) : (
-              <>
-                <span>Generate Speech</span>
-                <span className="text-xs font-mono font-normal opacity-75 hidden sm:inline">
-                  ⌘↵
-                </span>
-              </>
-            )}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={onGenerate}
+          disabled={isGenerating || !text.trim()}
+          className="w-full h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 disabled:pointer-events-none text-white transition-colors font-display text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+        >
+          {isGenerating ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Synthesizing Audio...</span>
+            </>
+          ) : (
+            <>
+              <Wand2 className="w-4 h-4" />
+              <span>Generate Speech</span>
+              <span className="text-xs font-mono font-normal opacity-75 hidden sm:inline">
+                ⌘↵
+              </span>
+            </>
+          )}
+        </button>
         <p className="text-[11px] text-zinc-500 dark:text-zinc-400 text-center">
           AI-generated speech · Disclose synthetic audio where appropriate
         </p>
@@ -781,31 +772,24 @@ export function TextToSpeechView({
 
         {/* Mobile Sticky Generate Button */}
         <div className="lg:hidden px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 shrink-0">
-          {!isSignedIn ? (
-            <button
-              type="button"
-              onClick={onPromptSignIn}
-              className="w-full h-11 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 font-display text-sm font-semibold flex items-center justify-center gap-2"
-            >
-              <span>Sign In to Generate Speech</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onGenerate}
-              disabled={isGenerating || !text.trim()}
-              className="w-full h-11 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 font-display text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-45"
-            >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Synthesizing...</span>
-                </>
-              ) : (
+          <button
+            type="button"
+            onClick={onGenerate}
+            disabled={isGenerating || !text.trim()}
+            className="w-full h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 text-white font-display text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-45 transition-colors"
+          >
+            {isGenerating ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Synthesizing...</span>
+              </>
+            ) : (
+              <>
+                <Wand2 className="w-4 h-4" />
                 <span>Generate Speech</span>
-              )}
-            </button>
-          )}
+              </>
+            )}
+          </button>
         </div>
       </section>
 

@@ -276,7 +276,7 @@ export function VoiceDesignView({
             ) : (
               <>
                 <Sparkles className="w-4 h-4" />
-                <span>{isSignedIn ? 'Design Voice & Audition' : 'Sign In & Design Voice'}</span>
+                <span>Design Voice & Audition</span>
               </>
             )}
           </button>

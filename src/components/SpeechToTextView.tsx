@@ -12,6 +12,7 @@ import {
   Square,
   Trash2,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import { LANGUAGE_OPTIONS } from '../data/voices';
 import { useAudioRecorder } from '../hooks/useAudioRecorder';
@@ -441,7 +442,7 @@ export function SpeechToTextView({
               type="button"
               onClick={handleTranscribe}
               disabled={isTranscribing || !audioBase64}
-              className="w-full h-11 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white font-display text-sm font-semibold flex items-center justify-center gap-2"
+              className="w-full h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white font-display text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
             >
               {isTranscribing ? (
                 <>
@@ -449,7 +450,10 @@ export function SpeechToTextView({
                   <span>Transcribing...</span>
                 </>
               ) : (
-                <span>{isSignedIn ? 'Transcribe Audio' : 'Sign In & Transcribe'}</span>
+                <>
+                  <Wand2 className="w-4 h-4" />
+                  <span>Transcribe Audio</span>
+                </>
               )}
             </button>
           </section>

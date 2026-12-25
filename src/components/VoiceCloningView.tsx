@@ -12,6 +12,7 @@ import {
   Square,
   Trash2,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import { ACCENT_OPTIONS, LANGUAGE_OPTIONS } from '../data/voices';
 import { useAudioRecorder } from '../hooks/useAudioRecorder';
@@ -480,7 +481,7 @@ export function VoiceCloningView({
                 type="button"
                 onClick={handleCreateProfile}
                 disabled={isSubmitting || !consentAccepted || !audioBase64 || !name.trim()}
-                className="w-full h-11 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white font-display text-sm font-semibold flex items-center justify-center gap-2 transition-all"
+                className="w-full h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white font-display text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
               >
                 {isSubmitting ? (
                   <>
@@ -488,7 +489,10 @@ export function VoiceCloningView({
                     <span>Analyzing & Saving Profile...</span>
                   </>
                 ) : (
-                  <span>{isSignedIn ? 'Create Voice Profile' : 'Sign In & Create Profile'}</span>
+                  <>
+                    <Wand2 className="w-4 h-4" />
+                    <span>Create Voice Profile</span>
+                  </>
                 )}
               </button>
             </div>
@@ -503,9 +507,7 @@ export function VoiceCloningView({
 
           {clonedProfiles.length === 0 ? (
             <div className="p-8 rounded-xl border border-dashed border-zinc-200 dark:border-zinc-800 text-center text-xs text-zinc-500 dark:text-zinc-400">
-              {isSignedIn
-                ? 'No cloned voice profiles saved yet. Record or upload a sample above to create your first private profile.'
-                : 'Sign in with Google to save and manage private voice profiles.'}
+              No cloned voice profiles saved yet. Record or upload a sample above to create your first voice profile.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

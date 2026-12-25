@@ -10,6 +10,7 @@ import {
   Square,
   Trash2,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import { LANGUAGE_OPTIONS } from '../data/voices';
 import { useAudioRecorder } from '../hooks/useAudioRecorder';
@@ -358,7 +359,7 @@ export function DubbingStudioView({
               type="button"
               onClick={() => handleDub(false)}
               disabled={isDubbing || (!sourceBase64 && !sourceTranscript.trim())}
-              className="w-full h-11 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-45 text-white font-display text-sm font-semibold flex items-center justify-center gap-2"
+              className="w-full h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white font-display text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
             >
               {isDubbing ? (
                 <>
@@ -366,7 +367,10 @@ export function DubbingStudioView({
                   <span>Transcribing & Dubbing...</span>
                 </>
               ) : (
-                <span>{isSignedIn ? 'Translate & Dub Audio' : 'Sign In & Dub'}</span>
+                <>
+                  <Wand2 className="w-4 h-4" />
+                  <span>Translate & Dub Audio</span>
+                </>
               )}
             </button>
           </section>
@@ -394,7 +398,7 @@ export function DubbingStudioView({
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between text-xs">
                 <label htmlFor="dub-translated-txt" className="font-medium text-zinc-500 dark:text-zinc-400">
                   Translated Script · {targetLanguage} (editable)
@@ -402,11 +406,10 @@ export function DubbingStudioView({
                 {translatedText && (
                   <button
                     type="button"
-                    onClick={() => handleDub(true)}
-                    disabled={isDubbing}
-                    className="text-violet-600 dark:text-violet-400 font-medium hover:underline"
+                    onClick={() => setTranslatedText('')}
+                    className="text-red-500 hover:underline"
                   >
-                    Re-Dub Edited Script
+                    Clear
                   </button>
                 )}
               </div>
@@ -418,6 +421,26 @@ export function DubbingStudioView({
                 placeholder="Natural translated script will appear here..."
                 className="w-full px-3 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950 text-sm leading-relaxed text-zinc-950 dark:text-zinc-100 resize-y"
               />
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleDub(true)}
+                  disabled={isDubbing || !translatedText.trim()}
+                  className="h-10 px-5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-500 hover:to-blue-500 disabled:opacity-45 text-white font-display text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  {isDubbing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Re-Dubbing Script...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Wand2 className="w-4 h-4" />
+                      <span>Re-Dub Edited Script</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {dubbedBase64 && (

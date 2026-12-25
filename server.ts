@@ -856,12 +856,15 @@ async function startServer() {
     "/api/audio/effects",
     "/api/audio/mix",
     "/api/voice-clone/create",
+    "/api/voice-changer/transform",
+    "/api/dubbing/dub",
     "/api/stt/transcribe",
     "/api/history",
     "/api/audiobooks/export",
   ]);
   app.use((req, res, next) => {
-    if (largeAudioPaths.has(req.path)) return next();
+    const normalizedPath = req.path.length > 1 ? req.path.replace(/\/+$/, "") : req.path;
+    if (largeAudioPaths.has(normalizedPath)) return next();
     return defaultJson(req, res, next);
   });
 
@@ -1410,6 +1413,23 @@ async function startServer() {
       res.status(formatted.status).json({ error: formatted.message });
     }
   });
+
+  app.use(
+    (
+      err: { status?: number; statusCode?: number; type?: string; message?: string },
+      _req: Request,
+      res: Response,
+      next: express.NextFunction
+    ) => {
+      if (err?.type === "entity.too.large" || err?.status === 413 || err?.statusCode === 413) {
+        res.status(413).json({
+          error: "Uploaded audio payload is too large. Please use a shorter clip or a smaller file.",
+        });
+        return;
+      }
+      next(err);
+    }
+  );
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import("vite");
