@@ -281,10 +281,13 @@ export interface UserStudioSettings {
 
 export interface PodcastEnhancementParams {
   pitchShift: number; // -12 to +12 semitones
+  gainDb: number; // -12 to +12 dB input/stage gain
   bass: number; // -12 to +12 dB
   treble: number; // -12 to +12 dB
   vocalClarity: number; // 0 to 100
   noiseReduction: number; // 0 to 100
+  backgroundNoiseRemoval: boolean; // Stronger adaptive ambience/bg removal
+  echoRemoval: boolean; // Room echo & reverb tail suppression
   reverb: number; // 0 to 100
   echo: number; // 0 to 100
   compression: number; // 0 to 100
@@ -294,17 +297,29 @@ export interface PodcastEnhancementParams {
   deEsser: number; // 0 to 100
   volume: number; // 0 to 200 (%)
   speed: number; // 0.5 to 2.0
-  highPassHz: number; // 20 to 400 Hz
-  lowPassHz: number; // 4000 to 20000 Hz
+  highPassHz: number; // 20 to 600 Hz
+  lowPassHz: number; // 2000 to 20000 Hz
   stereoEnhancement: number; // 0 to 100
   noiseGate: boolean;
   limiter: boolean;
   autoNormalize: boolean;
+  autoVolumeBalance: boolean; // Dynamic frame-by-frame volume balancing (dynaudnorm)
   breathReduction: boolean;
   deClick: boolean;
   eqBands: number[]; // 10 bands: [31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k], each -12..+12 dB
 }
 
-export type PodcastExportFormat = 'mp3' | 'wav' | 'wav24' | 'm4a';
-export type PodcastBitrate = 128 | 192 | 256 | 320;
+export interface CustomPodcastPresetRecord {
+  id: string;
+  name: string;
+  description: string;
+  params: PodcastEnhancementParams;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PodcastExportFormat = 'mp3' | 'wav' | 'wav24' | 'flac' | 'aac' | 'ogg';
+export type PodcastBitrate = 64 | 96 | 128 | 192 | 256 | 320;
+export type PodcastSampleRate = 44100 | 48000 | 96000;
+export type PodcastChannels = 'mono' | 'stereo';
 

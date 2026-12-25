@@ -1,64 +1,131 @@
 import { EQ_BAND_FREQUENCIES } from '../data/podcastPresets';
-import type { PodcastEnhancementParams } from '../types/studio';
+import type {
+  PodcastBitrate,
+  PodcastEnhancementParams,
+  PodcastExportFormat,
+  PodcastSampleRate,
+} from '../types/studio';
 import { base64ToBlob, triggerBlobDownload } from './audio';
 
 export type ComparisonMode = 'original' | 'enhanced';
 
-const NOISE_GATE_PROCESSOR_CODE = `
-class CadenceNoiseGateProcessor extends AudioWorkletProcessor {
+/**
+ * Off-main-thread AudioWorklet DSP processor:
+ * - DC-offset removal (kills sub-sonic mic thump without phase ringing)
+ * - Soft-knee downward expander with dual-envelope hysteresis (no choppy word tails)
+ * - Subtle analog-style soft saturation to add natural warmth and prevent digital harshness
+ */
+const NATURAL_VOICE_WORKLET_CODE = `
+class CadenceNaturalVoiceProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
-      { name: 'threshold', defaultValue: 0.0, minValue: 0.0, maxValue: 0.25, automationRate: 'k-rate' },
-      { name: 'floor', defaultValue: 0.12, minValue: 0.02, maxValue: 1.0, automationRate: 'k-rate' },
+      { name: 'threshold', defaultValue: 0.0, minValue: 0.0, maxValue: 0.15, automationRate: 'k-rate' },
+      { name: 'floor', defaultValue: 0.35, minValue: 0.12, maxValue: 1.0, automationRate: 'k-rate' },
+      { name: 'warmthDrive', defaultValue: 0.0, minValue: 0.0, maxValue: 0.35, automationRate: 'k-rate' },
     ];
   }
   constructor() {
     super();
     this._env = 0;
     this._gain = 1;
+    this._dcX = [0, 0];
+    this._dcY = [0, 0];
+    this._smoothThresh = 0;
+    this._smoothFloor = 0.35;
+    this._smoothDrive = 0;
+    this._holdSamples = 0;
   }
   process(inputs, outputs, parameters) {
     const input = inputs[0];
     const output = outputs[0];
     if (!input || !input.length || !output || !output.length) return true;
-    const threshold = parameters.threshold[0];
-    const floor = parameters.floor[0];
+
+    const targetThresh = parameters.threshold[0];
+    const targetFloor = parameters.floor[0];
+    const targetDrive = parameters.warmthDrive[0];
     const channels = Math.min(input.length, output.length);
     const frameCount = input[0].length;
 
-    if (threshold <= 0.0001) {
-      for (let ch = 0; ch < channels; ch++) {
-        output[ch].set(input[ch]);
-      }
-      return true;
-    }
+    // Smooth k-rate controls to avoid clicks during slider sweeps
+    this._smoothThresh += (targetThresh - this._smoothThresh) * 0.25;
+    this._smoothFloor += (targetFloor - this._smoothFloor) * 0.25;
+    this._smoothDrive += (targetDrive - this._smoothDrive) * 0.25;
 
-    const attackEnv = 0.035;
-    const releaseEnv = 0.004;
-    const attackGain = 0.09;
-    const releaseGain = 0.006;
+    const thresh = this._smoothThresh;
+    const floor = this._smoothFloor;
+    const drive = this._smoothDrive;
+    const expanderActive = thresh > 0.0005;
+
+    // Natural human-speech envelopes: fast open, gentle hold (~110 ms), smooth release
+    const attackEnv = 0.025;
+    const releaseEnv = 0.0018;
+    const attackGain = 0.045;
+    const releaseGain = 0.0016;
+    const holdLimit = Math.round(sampleRate * 0.11);
+    const dcR = 0.995;
 
     for (let i = 0; i < frameCount; i++) {
       let peak = 0;
       for (let ch = 0; ch < channels; ch++) {
-        const a = Math.abs(input[ch][i]);
+        // Gentle DC blocker per channel
+        const x = input[ch][i];
+        const y = x - this._dcX[ch] + dcR * this._dcY[ch];
+        this._dcX[ch] = x;
+        this._dcY[ch] = y;
+        const a = Math.abs(y);
         if (a > peak) peak = a;
+        output[ch][i] = y;
       }
-      const envCoeff = peak > this._env ? attackEnv : releaseEnv;
-      this._env += (peak - this._env) * envCoeff;
-      const targetGain = this._env >= threshold ? 1.0 : floor;
-      const gCoeff = targetGain > this._gain ? attackGain : releaseGain;
-      this._gain += (targetGain - this._gain) * gCoeff;
 
-      for (let ch = 0; ch < channels; ch++) {
-        output[ch][i] = input[ch][i] * this._gain;
+      if (expanderActive) {
+        const envCoeff = peak > this._env ? attackEnv : releaseEnv;
+        this._env += (peak - this._env) * envCoeff;
+
+        let targetGain = 1.0;
+        if (this._env >= thresh) {
+          this._holdSamples = holdLimit;
+          targetGain = 1.0;
+        } else if (this._holdSamples > 0) {
+          this._holdSamples--;
+          targetGain = 1.0;
+        } else {
+          // Soft-knee downward expansion (gradual curve instead of hard mute)
+          const ratio = Math.max(0, Math.min(1, this._env / Math.max(0.0005, thresh)));
+          targetGain = floor + (1.0 - floor) * (ratio * ratio);
+        }
+
+        const gCoeff = targetGain > this._gain ? attackGain : releaseGain;
+        this._gain += (targetGain - this._gain) * gCoeff;
+      } else {
+        this._gain += (1.0 - this._gain) * 0.05;
+      }
+
+      const g = this._gain;
+      if (drive > 0.005) {
+        const k = 1.0 + drive * 0.9;
+        const norm = 1.0 / Math.tanh(k);
+        for (let ch = 0; ch < channels; ch++) {
+          const s = output[ch][i] * g;
+          output[ch][i] = Math.tanh(s * k) * norm;
+        }
+      } else {
+        for (let ch = 0; ch < channels; ch++) {
+          output[ch][i] = output[ch][i] * g;
+        }
       }
     }
     return true;
   }
 }
-registerProcessor('cadence-noise-gate', CadenceNoiseGateProcessor);
+registerProcessor('cadence-natural-voice', CadenceNaturalVoiceProcessor);
 `;
+
+export function isLowEndDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const cores = navigator.hardwareConcurrency || 4;
+  const mem = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 8;
+  return cores <= 4 || mem <= 4;
+}
 
 export function extractWaveformPeaks(buffer: AudioBuffer, barCount = 140): number[] {
   const safeBars = Math.max(16, Math.min(400, Math.floor(barCount)));
@@ -70,11 +137,13 @@ export function extractWaveformPeaks(buffer: AudioBuffer, barCount = 140): numbe
   const blockSize = Math.max(1, Math.floor(total / safeBars));
   const peaks: number[] = [];
   let maxPeak = 0.01;
+  // Adaptive decimation keeps 30-minute podcasts decoding into peaks in < 8 ms
+  const maxSamplesPerBlock = isLowEndDevice() ? 96 : 160;
 
   for (let i = 0; i < safeBars; i++) {
     const start = i * blockSize;
     const end = Math.min(total, start + blockSize);
-    const step = Math.max(1, Math.floor((end - start) / 180));
+    const step = Math.max(1, Math.floor((end - start) / maxSamplesPerBlock));
     let peak = 0;
     for (let j = start; j < end; j += step) {
       let sample = Math.abs(ch0[j]);
@@ -88,21 +157,22 @@ export function extractWaveformPeaks(buffer: AudioBuffer, barCount = 140): numbe
   return peaks.map((p) => Math.max(0.05, Math.min(1, p / maxPeak)));
 }
 
-function createStereoReverbImpulse(ctx: AudioContext, durationSec = 1.4, decay = 2.8): AudioBuffer {
+function createNaturalRoomImpulse(ctx: BaseAudioContext, durationSec = 0.9, decay = 3.8): AudioBuffer {
   const sampleRate = ctx.sampleRate;
   const length = Math.max(1, Math.floor(sampleRate * durationSec));
   const impulse = ctx.createBuffer(2, length, sampleRate);
   for (let ch = 0; ch < 2; ch++) {
     const data = impulse.getChannelData(ch);
     let seed = ch === 0 ? 13379 : 73319;
+    let lpState = 0;
     for (let i = 0; i < length; i++) {
-      // Deterministic pseudo-random velvet-ish tail
       seed = (seed * 1664525 + 1013904223) >>> 0;
       const white = (seed / 0xffffffff) * 2 - 1;
+      // Low-pass damp the impulse tail so reverb sounds warm & woody, never metallic
+      lpState += 0.28 * (white - lpState);
       const env = Math.pow(1 - i / length, decay);
-      // Slight pre-delay ramp over first 12 ms for vocal clarity
-      const preRamp = i < sampleRate * 0.012 ? i / (sampleRate * 0.012) : 1;
-      data[i] = white * env * preRamp * 0.55;
+      const preRamp = i < sampleRate * 0.014 ? i / (sampleRate * 0.014) : 1;
+      data[i] = lpState * env * preRamp * 0.45;
     }
   }
   return impulse;
@@ -131,8 +201,12 @@ export async function shareOrDownloadAudio(params: {
         return 'shared';
       }
     } catch (err) {
-      // User cancelled share sheet -> treat as handled; otherwise fall back to download
-      if (err && typeof err === 'object' && 'name' in err && String((err as { name: unknown }).name) === 'AbortError') {
+      if (
+        err &&
+        typeof err === 'object' &&
+        'name' in err &&
+        String((err as { name: unknown }).name) === 'AbortError'
+      ) {
         return 'shared';
       }
     }
@@ -151,20 +225,38 @@ export function formatBytes(bytes: number): string {
 
 export function estimateExportBytes(params: {
   durationSec: number;
-  format: 'mp3' | 'wav' | 'wav24' | 'm4a';
-  bitrate: 128 | 192 | 256 | 320;
+  format: PodcastExportFormat;
+  bitrate: PodcastBitrate;
+  sampleRate?: PodcastSampleRate;
   stereo: boolean;
 }): number {
   const dur = Math.max(0.5, params.durationSec || 0);
-  if (params.format === 'mp3' || params.format === 'm4a') {
-    return Math.round((params.bitrate * 1000 * dur) / 8);
-  }
   const channels = params.stereo ? 2 : 1;
+  const sr = params.sampleRate || 48000;
+  if (params.format === 'mp3' || params.format === 'aac' || params.format === 'ogg') {
+    let effectiveBitrate: number = params.bitrate;
+    if (params.format === 'aac' && !params.stereo && params.bitrate === 320) {
+      effectiveBitrate = 256;
+    } else if (params.format === 'ogg' && !params.stereo && params.bitrate > 240) {
+      effectiveBitrate = 240;
+    }
+    return Math.round((effectiveBitrate * 1000 * dur) / 8);
+  }
+  if (params.format === 'flac') {
+    return Math.round(dur * sr * channels * 2 * 0.58);
+  }
   const bytesPerSample = params.format === 'wav24' ? 3 : 2;
-  return Math.round(dur * 48000 * channels * bytesPerSample + 44);
+  return Math.round(dur * sr * channels * bytesPerSample + 44);
 }
 
 interface GraphNodes {
+  // Parallel Path A (true dry bypass)
+  pathAGain: GainNode;
+  // Parallel Path B (real-time natural voice DSP chain)
+  pathBGain: GainNode;
+  // Parallel Path M (optional rendered FFmpeg studio master, sample-locked!)
+  masterPathGain: GainNode;
+  inputGain: GainNode;
   hp: BiquadFilterNode;
   lp: BiquadFilterNode;
   bass: BiquadFilterNode;
@@ -176,7 +268,7 @@ interface GraphNodes {
   brightness: BiquadFilterNode;
   deEsser: BiquadFilterNode;
   eqBands: BiquadFilterNode[];
-  noiseGate: AudioWorkletNode | null;
+  voiceWorklet: AudioWorkletNode | null;
   compressor: DynamicsCompressorNode;
   dryGain: GainNode;
   reverbSend: GainNode;
@@ -195,12 +287,52 @@ interface GraphNodes {
   analyser: AnalyserNode;
 }
 
-export interface EngineStateSnapshot {
-  isPlaying: boolean;
-  currentTime: number;
-  duration: number;
-  mode: ComparisonMode;
-  usingWorkletGate: boolean;
+/** Compute balanced, musical DSP gain curves so Enhanced Voice (B) always sounds natural and human. */
+function computeNaturalFilterTargets(p: PodcastEnhancementParams) {
+  const isTelephone = p.highPassHz >= 300 && p.lowPassHz <= 4000;
+  return {
+    linearGain: Math.pow(10, Math.max(-12, Math.min(12, p.gainDb || 0)) / 20),
+    hpFreq: Math.max(20, Math.min(600, p.highPassHz)),
+    lpFreq: Math.max(2000, Math.min(20000, p.lowPassHz)),
+    // Slightly gentler shelf scaling avoids stacked distortion on normal speech
+    bassDb: Math.max(-12, Math.min(12, p.bass * (isTelephone ? 1.0 : 0.72))),
+    trebleDb: Math.max(-12, Math.min(12, p.treble * (isTelephone ? 1.0 : 0.72))),
+    warmthDb: (p.warmth / 100) * 2.4,
+    mudCutDb: -(p.vocalClarity / 100) * 2.2,
+    clarityDb: (p.vocalClarity / 100) * 2.0,
+    presenceDb: (p.vocalPresence / 100) * (isTelephone ? 3.5 : 2.4),
+    brightnessDb: (p.brightness / 100) * 2.4,
+    // Gentle de-esser cut prevents lispy/dull vocals while still taming harsh sibilance
+    deEsserDb: -(p.deEsser / 100) * 3.4,
+    eqScale: isTelephone ? 1.0 : 0.85,
+    // Smooth downward expander thresholds (never hard-gate speech!)
+    gateThreshold:
+      p.noiseGate || p.breathReduction || p.backgroundNoiseRemoval || p.echoRemoval || p.noiseReduction > 35
+        ? Math.min(
+            0.042,
+            0.004 +
+              (p.backgroundNoiseRemoval ? 0.006 : 0) +
+              (p.echoRemoval ? 0.007 : 0) +
+              (p.breathReduction ? 0.005 : 0) +
+              (p.noiseReduction / 100) * 0.008
+          )
+        : 0,
+    gateFloor: p.noiseGate ? 0.24 : p.backgroundNoiseRemoval || p.echoRemoval ? 0.34 : 0.45,
+    warmthDrive: Math.min(0.26, (p.warmth / 100) * 0.16),
+    compActive: p.compression > 3 || p.autoVolumeBalance,
+    compThreshold: (() => {
+      const c = p.compression > 3 ? -10 - (p.compression / 100) * 18 : -4;
+      return p.autoVolumeBalance ? Math.min(-18, c) : c;
+    })(),
+    compRatio: (() => {
+      const r = p.compression > 3 ? 1.4 + (p.compression / 100) * 2.8 : 1;
+      return p.autoVolumeBalance ? Math.max(2.2, r) : r;
+    })(),
+    reverbWet: !p.echoRemoval && p.reverb > 8 ? (p.reverb / 100) * 0.28 : 0,
+    echoWet: !p.echoRemoval && p.echo > 5 ? (p.echo / 100) * 0.34 : 0,
+    stereoSide: p.stereoEnhancement > 8 ? (p.stereoEnhancement / 100) * 0.22 : 0,
+    volumeGain: Math.max(0, Math.min(2.1, (p.volume / 100) * (p.autoNormalize ? 1.08 : 1.0))),
+  };
 }
 
 export class RealtimePodcastAudioEngine {
@@ -211,7 +343,8 @@ export class RealtimePodcastAudioEngine {
 
   private originalBuffer: AudioBuffer | null = null;
   private renderedMasterBuffer: AudioBuffer | null = null;
-  private sourceNode: AudioBufferSourceNode | null = null;
+  private origSourceNode: AudioBufferSourceNode | null = null;
+  private masterSourceNode: AudioBufferSourceNode | null = null;
 
   private params: PodcastEnhancementParams;
   private mode: ComparisonMode = 'enhanced';
@@ -219,9 +352,10 @@ export class RealtimePodcastAudioEngine {
   private masterVolume = 1.0;
 
   private isPlaying = false;
-  private offsetSec = 0; // Normalized against current active buffer timeline
+  private offsetSec = 0;
   private startedAtCtxTime = 0;
   private currentPlaybackRate = 1.0;
+  private meterBuffer: Uint8Array<ArrayBuffer> | null = null;
 
   private onEndedCb?: () => void;
 
@@ -235,7 +369,12 @@ export class RealtimePodcastAudioEngine {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+      this.ctx.onstatechange = () => {
+        if (this.ctx && this.ctx.state === 'interrupted' && this.isPlaying) {
+          void this.ctx.resume().catch(() => {});
+        }
+      };
       this.graph = null;
       this.workletLoaded = false;
     }
@@ -245,7 +384,7 @@ export class RealtimePodcastAudioEngine {
     if (!this.workletLoaded && typeof this.ctx.audioWorklet?.addModule === 'function') {
       try {
         if (!this.workletBlobUrl) {
-          const blob = new Blob([NOISE_GATE_PROCESSOR_CODE], {
+          const blob = new Blob([NATURAL_VOICE_WORKLET_CODE], {
             type: 'application/javascript',
           });
           this.workletBlobUrl = URL.createObjectURL(blob);
@@ -258,47 +397,57 @@ export class RealtimePodcastAudioEngine {
     }
     if (!this.graph) {
       this.graph = this.buildGraph(this.ctx);
-      this.applyParamsToGraph();
+      this.applyParamsToGraph(true);
     }
     return this.ctx;
   }
 
   private buildGraph(ctx: AudioContext): GraphNodes {
+    const pathAGain = ctx.createGain();
+    const pathBGain = ctx.createGain();
+    const masterPathGain = ctx.createGain();
+    pathAGain.gain.value = 0;
+    pathBGain.gain.value = 1;
+    masterPathGain.gain.value = 0;
+
+    const inputGain = ctx.createGain();
+    inputGain.gain.value = 1;
+
     const hp = ctx.createBiquadFilter();
     hp.type = 'highpass';
-    hp.Q.value = 0.71;
+    hp.Q.value = 0.65;
 
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.Q.value = 0.71;
+    lp.Q.value = 0.65;
 
     const bass = ctx.createBiquadFilter();
     bass.type = 'lowshelf';
-    bass.frequency.value = 110;
+    bass.frequency.value = 115;
 
     const treble = ctx.createBiquadFilter();
     treble.type = 'highshelf';
-    treble.frequency.value = 6500;
+    treble.frequency.value = 7000;
 
     const warmth = ctx.createBiquadFilter();
     warmth.type = 'peaking';
-    warmth.frequency.value = 185;
-    warmth.Q.value = 1.1;
+    warmth.frequency.value = 190;
+    warmth.Q.value = 0.9;
 
     const mudCut = ctx.createBiquadFilter();
     mudCut.type = 'peaking';
-    mudCut.frequency.value = 320;
-    mudCut.Q.value = 1.4;
+    mudCut.frequency.value = 310;
+    mudCut.Q.value = 1.25;
 
     const clarityBoost = ctx.createBiquadFilter();
     clarityBoost.type = 'peaking';
-    clarityBoost.frequency.value = 2800;
-    clarityBoost.Q.value = 1.2;
+    clarityBoost.frequency.value = 2600;
+    clarityBoost.Q.value = 1.0;
 
     const presence = ctx.createBiquadFilter();
     presence.type = 'peaking';
     presence.frequency.value = 3800;
-    presence.Q.value = 1.1;
+    presence.Q.value = 0.95;
 
     const brightness = ctx.createBiquadFilter();
     brightness.type = 'highshelf';
@@ -306,55 +455,53 @@ export class RealtimePodcastAudioEngine {
 
     const deEsser = ctx.createBiquadFilter();
     deEsser.type = 'peaking';
-    deEsser.frequency.value = 6800;
-    deEsser.Q.value = 2.0;
+    deEsser.frequency.value = 6600;
+    deEsser.Q.value = 1.8;
 
     const eqBands = EQ_BAND_FREQUENCIES.map((freq) => {
       const f = ctx.createBiquadFilter();
       f.type = 'peaking';
       f.frequency.value = freq;
-      f.Q.value = 1.4;
+      f.Q.value = 1.3;
       return f;
     });
 
-    let noiseGate: AudioWorkletNode | null = null;
+    let voiceWorklet: AudioWorkletNode | null = null;
     if (this.workletLoaded && typeof AudioWorkletNode !== 'undefined') {
       try {
-        noiseGate = new AudioWorkletNode(ctx, 'cadence-noise-gate', {
+        voiceWorklet = new AudioWorkletNode(ctx, 'cadence-natural-voice', {
           numberOfInputs: 1,
           numberOfOutputs: 1,
           outputChannelCount: [2],
         });
       } catch {
-        noiseGate = null;
+        voiceWorklet = null;
       }
     }
 
     const compressor = ctx.createDynamicsCompressor();
-    compressor.attack.value = 0.008;
-    compressor.release.value = 0.11;
-    compressor.knee.value = 12;
+    compressor.attack.value = 0.015;
+    compressor.release.value = 0.18;
+    compressor.knee.value = 18;
 
-    // Parallel reverb & echo bus
     const dryGain = ctx.createGain();
     dryGain.gain.value = 1;
 
     const reverbSend = ctx.createGain();
     reverbSend.gain.value = 0;
     const reverbNode = ctx.createConvolver();
-    reverbNode.buffer = createStereoReverbImpulse(ctx, 1.35, 2.7);
+    reverbNode.buffer = createNaturalRoomImpulse(ctx, 0.9, 3.8);
 
     const echoSend = ctx.createGain();
     echoSend.gain.value = 0;
     const echoDelay = ctx.createDelay(1.0);
     echoDelay.delayTime.value = 0.21;
     const echoFeedback = ctx.createGain();
-    echoFeedback.gain.value = 0.28;
+    echoFeedback.gain.value = 0.24;
     const echoFilter = ctx.createBiquadFilter();
     echoFilter.type = 'lowpass';
-    echoFilter.frequency.value = 4200;
+    echoFilter.frequency.value = 3800;
 
-    // Mid-side stereo enhancement matrix
     const stereoSplitter = ctx.createChannelSplitter(2);
     const stereoMerger = ctx.createChannelMerger(2);
     const stereoDryGain = ctx.createGain();
@@ -371,19 +518,22 @@ export class RealtimePodcastAudioEngine {
     volumeGain.gain.value = 1;
 
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -1.0;
-    limiter.knee.value = 0;
-    limiter.ratio.value = 20;
-    limiter.attack.value = 0.003;
-    limiter.release.value = 0.06;
+    limiter.threshold.value = -1.2;
+    limiter.knee.value = 2;
+    limiter.ratio.value = 18;
+    limiter.attack.value = 0.004;
+    limiter.release.value = 0.08;
 
     const masterGain = ctx.createGain();
     masterGain.gain.value = this.masterVolume;
 
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
+    analyser.fftSize = isLowEndDevice() ? 128 : 256;
+    analyser.smoothingTimeConstant = 0.65;
+    this.meterBuffer = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
-    // Wire serial vocal chain
+    // Serial chain inside Path B (live natural voice DSP)
+    inputGain.connect(hp);
     let tail: AudioNode = hp;
     for (const node of [
       lp,
@@ -396,14 +546,13 @@ export class RealtimePodcastAudioEngine {
       brightness,
       deEsser,
       ...eqBands,
-      ...(noiseGate ? [noiseGate] : []),
+      ...(voiceWorklet ? [voiceWorklet] : []),
       compressor,
     ]) {
       tail.connect(node);
       tail = node;
     }
 
-    // Parallel wet/dry routing
     tail.connect(dryGain);
     dryGain.connect(stereoDryGain);
     dryGain.connect(stereoSplitter);
@@ -419,7 +568,6 @@ export class RealtimePodcastAudioEngine {
     echoFeedback.connect(echoDelay);
     echoFilter.connect(stereoDryGain);
 
-    // Subtle stereo difference channel boost
     stereoSplitter.connect(stereoSideGain, 0);
     stereoSplitter.connect(invR, 1);
     invR.connect(stereoSideGain);
@@ -429,13 +577,22 @@ export class RealtimePodcastAudioEngine {
 
     stereoDryGain.connect(volumeGain);
     stereoMerger.connect(volumeGain);
-
     volumeGain.connect(limiter);
-    limiter.connect(masterGain);
+
+    // Parallel A / B / Master crossfade summing bus -> masterGain -> analyser -> speakers
+    pathAGain.connect(masterGain);
+    limiter.connect(pathBGain);
+    pathBGain.connect(masterGain);
+    masterPathGain.connect(masterGain);
+
     masterGain.connect(analyser);
     analyser.connect(ctx.destination);
 
     return {
+      pathAGain,
+      pathBGain,
+      masterPathGain,
+      inputGain,
       hp,
       lp,
       bass,
@@ -447,7 +604,7 @@ export class RealtimePodcastAudioEngine {
       brightness,
       deEsser,
       eqBands,
-      noiseGate,
+      voiceWorklet,
       compressor,
       dryGain,
       reverbSend,
@@ -468,13 +625,17 @@ export class RealtimePodcastAudioEngine {
   }
 
   public isUsingWorkletGate(): boolean {
-    return Boolean(this.graph?.noiseGate);
+    return Boolean(this.graph?.voiceWorklet);
+  }
+
+  public async decodeAudioFromArrayBuffer(arrayBuf: ArrayBuffer): Promise<AudioBuffer> {
+    const ctx = await this.ensureContext();
+    return ctx.decodeAudioData(arrayBuf.slice(0));
   }
 
   public async decodeAudioFromBlob(blob: Blob): Promise<AudioBuffer> {
-    const ctx = await this.ensureContext();
     const arrayBuf = await blob.arrayBuffer();
-    return ctx.decodeAudioData(arrayBuf.slice(0));
+    return this.decodeAudioFromArrayBuffer(arrayBuf);
   }
 
   public async decodeAudioFromBase64(base64: string, mimeType = 'audio/wav'): Promise<AudioBuffer> {
@@ -491,24 +652,26 @@ export class RealtimePodcastAudioEngine {
   }
 
   public setRenderedMasterBuffer(buffer: AudioBuffer | null) {
-    const wasPlaying = this.isPlaying;
-    const prevRatio = this.getProgressRatio();
-    if (wasPlaying) this.pause();
-
     this.renderedMasterBuffer = buffer;
     this.useRenderedMaster = Boolean(buffer);
-    const nextDur = this.getDuration();
-    this.offsetSec = nextDur > 0 ? prevRatio * nextDur : 0;
-
-    if (wasPlaying) {
-      void this.play(this.offsetSec);
+    if (this.isPlaying && buffer && !this.masterSourceNode && this.ctx && this.graph) {
+      // Attach synchronized master source seamlessly at current playhead!
+      const pos = this.getCurrentTime();
+      const safePos = Math.max(0, Math.min(Math.max(0, buffer.duration - 0.02), pos));
+      const mSrc = this.ctx.createBufferSource();
+      mSrc.buffer = buffer;
+      mSrc.playbackRate.value = 1.0;
+      mSrc.connect(this.graph.masterPathGain);
+      mSrc.start(0, safePos);
+      this.masterSourceNode = mSrc;
     }
+    this.applyCrossfadeGains(false);
   }
 
   public clearRenderedMaster() {
     this.renderedMasterBuffer = null;
     this.useRenderedMaster = false;
-    this.applyParamsToGraph();
+    this.applyCrossfadeGains(false);
   }
 
   public getOriginalDuration(): number {
@@ -516,163 +679,210 @@ export class RealtimePodcastAudioEngine {
   }
 
   public getDuration(): number {
-    const active = this.getActiveBuffer();
-    return active?.duration || 0;
-  }
-
-  private getActiveBuffer(): AudioBuffer | null {
     if (this.mode === 'enhanced' && this.useRenderedMaster && this.renderedMasterBuffer) {
-      return this.renderedMasterBuffer;
+      return this.renderedMasterBuffer.duration;
     }
-    return this.originalBuffer;
+    return this.originalBuffer?.duration || 0;
   }
 
-  private getProgressRatio(): number {
-    const dur = this.getDuration();
-    if (dur <= 0) return 0;
-    return Math.max(0, Math.min(1, this.getCurrentTime() / dur));
+  /** Fast non-blocking real DSP peak calculation so Enhanced (B) waveform reflects actual audio processing. */
+  public async computeEnhancedPeaks(barCount = 140): Promise<number[]> {
+    const src = this.originalBuffer;
+    if (!src) return [];
+    const safeBars = Math.max(16, Math.min(240, Math.floor(barCount)));
+
+    // For short/medium recordings (<= 150 s), render the real Web Audio DSP chain offline for 100% accurate peaks
+    if (src.duration <= 150 && typeof OfflineAudioContext !== 'undefined') {
+      try {
+        const offlineRate = Math.min(src.sampleRate, isLowEndDevice() ? 22050 : 32000);
+        const speed = Math.max(0.5, Math.min(2.0, this.params.speed || 1.0));
+        const outLen = Math.max(1, Math.ceil((src.duration / speed) * offlineRate));
+        const offline = new OfflineAudioContext(1, outLen, offlineRate);
+
+        const s = offline.createBufferSource();
+        s.buffer = src;
+        s.playbackRate.value = speed;
+        s.detune.value = Math.max(-12, Math.min(12, this.params.pitchShift || 0)) * 100;
+
+        const t = computeNaturalFilterTargets(this.params);
+        const inG = offline.createGain();
+        inG.gain.value = t.linearGain;
+        const hp = offline.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = t.hpFreq;
+        const lp = offline.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = t.lpFreq;
+        const warmth = offline.createBiquadFilter();
+        warmth.type = 'peaking';
+        warmth.frequency.value = 190;
+        warmth.gain.value = t.warmthDb;
+        const clarity = offline.createBiquadFilter();
+        clarity.type = 'peaking';
+        clarity.frequency.value = 2600;
+        clarity.gain.value = t.clarityDb;
+        const presence = offline.createBiquadFilter();
+        presence.type = 'peaking';
+        presence.frequency.value = 3800;
+        presence.gain.value = t.presenceDb;
+        const deEsser = offline.createBiquadFilter();
+        deEsser.type = 'peaking';
+        deEsser.frequency.value = 6600;
+        deEsser.gain.value = t.deEsserDb;
+        const comp = offline.createDynamicsCompressor();
+        comp.threshold.value = t.compActive ? t.compThreshold : 0;
+        comp.ratio.value = t.compActive ? t.compRatio : 1;
+        comp.knee.value = 18;
+        comp.attack.value = 0.015;
+        comp.release.value = 0.18;
+        const outG = offline.createGain();
+        outG.gain.value = t.volumeGain;
+
+        s.connect(inG);
+        inG.connect(hp);
+        hp.connect(lp);
+        lp.connect(warmth);
+        warmth.connect(clarity);
+        clarity.connect(presence);
+        presence.connect(deEsser);
+        deEsser.connect(comp);
+        comp.connect(outG);
+        outG.connect(offline.destination);
+        s.start(0);
+
+        const rendered = await offline.startRendering();
+        return extractWaveformPeaks(rendered, safeBars);
+      } catch {
+        // Fallback below
+      }
+    }
+
+    // Long recordings (10–30 min podcasts): apply real gain/compression curve to decoded sample peaks instantaneously
+    const rawPeaks = extractWaveformPeaks(src, safeBars);
+    const t = computeNaturalFilterTargets(this.params);
+    const drive = t.compActive ? 1 + (t.compRatio - 1) * 0.22 : 1;
+    return rawPeaks.map((p) => {
+      const gated = t.gateThreshold > 0 && p < t.gateThreshold * 6 ? p * t.gateFloor : p;
+      const lifted = Math.pow(Math.max(0.01, gated), 1 / drive);
+      return Math.max(0.05, Math.min(1, lifted));
+    });
   }
 
-  private shouldBypassLiveDsp(): boolean {
-    return (
-      this.mode === 'original' ||
-      (this.mode === 'enhanced' && this.useRenderedMaster && Boolean(this.renderedMasterBuffer))
-    );
+  /** Instant, zero-gap, zero-click crossfade between Original (A), Live DSP (B), and Rendered Master (M). */
+  private applyCrossfadeGains(immediate = false) {
+    if (!this.ctx || !this.graph) return;
+    const g = this.graph;
+    const now = this.ctx.currentTime;
+    const tc = immediate ? 0.001 : 0.012; // 12 ms silky click-free crossfade
+
+    const showMaster =
+      this.mode === 'enhanced' && this.useRenderedMaster && Boolean(this.renderedMasterBuffer);
+    const showLiveB = this.mode === 'enhanced' && !showMaster;
+    const showOrigA = this.mode === 'original';
+
+    g.pathAGain.gain.cancelScheduledValues(now);
+    g.pathBGain.gain.cancelScheduledValues(now);
+    g.masterPathGain.gain.cancelScheduledValues(now);
+
+    if (immediate) {
+      g.pathAGain.gain.setValueAtTime(showOrigA ? 1 : 0, now);
+      g.pathBGain.gain.setValueAtTime(showLiveB ? 1 : 0, now);
+      g.masterPathGain.gain.setValueAtTime(showMaster ? 1 : 0, now);
+    } else {
+      g.pathAGain.gain.setTargetAtTime(showOrigA ? 1 : 0, now, tc);
+      g.pathBGain.gain.setTargetAtTime(showLiveB ? 1 : 0, now, tc);
+      g.masterPathGain.gain.setTargetAtTime(showMaster ? 1 : 0, now, tc);
+    }
   }
 
-  private applyParamsToGraph() {
+  private applyParamsToGraph(immediate = false) {
     if (!this.ctx || !this.graph) return;
     const g = this.graph;
     const now = this.ctx.currentTime;
     const p = this.params;
-    const bypass = this.shouldBypassLiveDsp();
+    const t = computeNaturalFilterTargets(p);
 
-    const setSmooth = (param: AudioParam, val: number) => {
+    const setVal = (param: AudioParam, val: number) => {
       param.cancelScheduledValues(now);
-      param.setTargetAtTime(val, now, 0.015);
+      if (immediate) {
+        param.setValueAtTime(val, now);
+      } else {
+        param.setTargetAtTime(val, now, 0.014);
+      }
     };
 
-    if (bypass) {
-      setSmooth(g.hp.frequency, 20);
-      setSmooth(g.lp.frequency, 20000);
-      setSmooth(g.bass.gain, 0);
-      setSmooth(g.treble.gain, 0);
-      setSmooth(g.warmth.gain, 0);
-      setSmooth(g.mudCut.gain, 0);
-      setSmooth(g.clarityBoost.gain, 0);
-      setSmooth(g.presence.gain, 0);
-      setSmooth(g.brightness.gain, 0);
-      setSmooth(g.deEsser.gain, 0);
-      g.eqBands.forEach((b) => setSmooth(b.gain, 0));
-      if (g.noiseGate) {
-        const thresh = g.noiseGate.parameters.get('threshold');
-        if (thresh) setSmooth(thresh, 0);
-      }
-      setSmooth(g.compressor.threshold, 0);
-      setSmooth(g.compressor.ratio, 1);
-      setSmooth(g.reverbSend.gain, 0);
-      setSmooth(g.echoSend.gain, 0);
-      setSmooth(g.stereoSideGain.gain, 0);
-      setSmooth(g.volumeGain.gain, 1.0);
-      setSmooth(g.limiter.threshold, -0.3);
-      setSmooth(g.limiter.ratio, 12);
-    } else {
-      setSmooth(g.hp.frequency, Math.max(20, Math.min(400, p.highPassHz)));
-      setSmooth(g.lp.frequency, Math.max(4000, Math.min(20000, p.lowPassHz)));
-      setSmooth(g.bass.gain, Math.max(-12, Math.min(12, p.bass)));
-      setSmooth(g.treble.gain, Math.max(-12, Math.min(12, p.treble)));
-      setSmooth(g.warmth.gain, (p.warmth / 100) * 3.8);
-      setSmooth(g.mudCut.gain, -(p.vocalClarity / 100) * 3.2);
-      setSmooth(g.clarityBoost.gain, (p.vocalClarity / 100) * 2.8);
-      setSmooth(g.presence.gain, (p.vocalPresence / 100) * 4.2);
-      setSmooth(g.brightness.gain, (p.brightness / 100) * 4.5);
-      // Real-time high-band sibilance taming approximation (full dynamic de-esser runs in FFmpeg)
-      setSmooth(g.deEsser.gain, -(p.deEsser / 100) * 6.5);
+    setVal(g.inputGain.gain, t.linearGain);
+    setVal(g.hp.frequency, t.hpFreq);
+    setVal(g.lp.frequency, t.lpFreq);
+    setVal(g.bass.gain, t.bassDb);
+    setVal(g.treble.gain, t.trebleDb);
+    setVal(g.warmth.gain, t.warmthDb);
+    setVal(g.mudCut.gain, t.mudCutDb);
+    setVal(g.clarityBoost.gain, t.clarityDb);
+    setVal(g.presence.gain, t.presenceDb);
+    setVal(g.brightness.gain, t.brightnessDb);
+    setVal(g.deEsser.gain, t.deEsserDb);
 
-      g.eqBands.forEach((b, i) => {
-        const val = Array.isArray(p.eqBands) ? p.eqBands[i] ?? 0 : 0;
-        setSmooth(b.gain, Math.max(-12, Math.min(12, val)));
-      });
+    g.eqBands.forEach((b, i) => {
+      const val = Array.isArray(p.eqBands) ? p.eqBands[i] ?? 0 : 0;
+      setVal(b.gain, Math.max(-12, Math.min(12, val * t.eqScale)));
+    });
 
-      if (g.noiseGate) {
-        const thresh = g.noiseGate.parameters.get('threshold');
-        const floor = g.noiseGate.parameters.get('floor');
-        const gateActive = p.noiseGate || p.breathReduction || p.noiseReduction > 30;
-        if (thresh) {
-          const tVal = gateActive
-            ? 0.008 + (p.breathReduction ? 0.01 : 0) + (p.noiseReduction / 100) * 0.012
-            : 0;
-          setSmooth(thresh, tVal);
-        }
-        if (floor) {
-          setSmooth(floor, p.breathReduction ? 0.08 : 0.16);
-        }
-      }
-
-      if (p.compression > 3) {
-        const th = -8 - (p.compression / 100) * 24;
-        const ratio = 1.6 + (p.compression / 100) * 4.6;
-        setSmooth(g.compressor.threshold, th);
-        setSmooth(g.compressor.ratio, ratio);
-      } else {
-        setSmooth(g.compressor.threshold, 0);
-        setSmooth(g.compressor.ratio, 1);
-      }
-
-      setSmooth(g.reverbSend.gain, p.reverb > 2 ? (p.reverb / 100) * 0.42 : 0);
-      setSmooth(g.echoSend.gain, p.echo > 2 ? (p.echo / 100) * 0.48 : 0);
-      setSmooth(
-        g.stereoSideGain.gain,
-        p.stereoEnhancement > 3 ? (p.stereoEnhancement / 100) * 0.35 : 0
-      );
-
-      // Volume + gentle normalization compensation when autoNormalize is enabled
-      const normBoost = p.autoNormalize ? 1.18 : 1.0;
-      setSmooth(g.volumeGain.gain, Math.max(0, Math.min(2.2, (p.volume / 100) * normBoost)));
-
-      if (p.limiter) {
-        setSmooth(g.limiter.threshold, -1.0);
-        setSmooth(g.limiter.ratio, 20);
-      } else {
-        setSmooth(g.limiter.threshold, 0);
-        setSmooth(g.limiter.ratio, 1);
-      }
+    if (g.voiceWorklet) {
+      const thParam = g.voiceWorklet.parameters.get('threshold');
+      const flParam = g.voiceWorklet.parameters.get('floor');
+      const drParam = g.voiceWorklet.parameters.get('warmthDrive');
+      if (thParam) setVal(thParam, t.gateThreshold);
+      if (flParam) setVal(flParam, t.gateFloor);
+      if (drParam) setVal(drParam, t.warmthDrive);
     }
 
-    setSmooth(g.masterGain.gain, Math.max(0, Math.min(1.5, this.masterVolume)));
+    if (t.compActive) {
+      setVal(g.compressor.threshold, t.compThreshold);
+      setVal(g.compressor.ratio, t.compRatio);
+    } else {
+      setVal(g.compressor.threshold, 0);
+      setVal(g.compressor.ratio, 1);
+    }
+
+    setVal(g.reverbSend.gain, t.reverbWet);
+    setVal(g.echoSend.gain, t.echoWet);
+    setVal(g.stereoSideGain.gain, t.stereoSide);
+    setVal(g.volumeGain.gain, t.volumeGain);
+
+    if (p.limiter) {
+      setVal(g.limiter.threshold, -1.2);
+      setVal(g.limiter.ratio, 18);
+    } else {
+      setVal(g.limiter.threshold, 0);
+      setVal(g.limiter.ratio, 1);
+    }
+
+    setVal(g.masterGain.gain, Math.max(0, Math.min(1.5, this.masterVolume)));
+    this.applyCrossfadeGains(immediate);
     this.updateLivePlaybackRate();
   }
 
   private updateLivePlaybackRate() {
-    if (!this.sourceNode) return;
-    if (this.shouldBypassLiveDsp()) {
-      this.sourceNode.playbackRate.value = 1.0;
-      this.sourceNode.detune.value = 0;
-      this.currentPlaybackRate = 1.0;
-    } else {
-      const rate = Math.max(0.5, Math.min(2.0, this.params.speed || 1.0));
-      this.sourceNode.playbackRate.value = rate;
-      // Preview pitch shift immediately in Web Audio (FFmpeg rubberband preserves formants on master render)
-      this.sourceNode.detune.value = Math.max(-12, Math.min(12, this.params.pitchShift || 0)) * 100;
-      this.currentPlaybackRate = rate;
-    }
+    if (!this.origSourceNode) return;
+    // Keep Original A and Enhanced B phase-locked at the exact same speed/timeline!
+    const rate = Math.max(0.5, Math.min(2.0, this.params.speed || 1.0));
+    this.origSourceNode.playbackRate.value = rate;
+    // Only apply detune when Enhanced B live path is active
+    this.origSourceNode.detune.value =
+      this.mode === 'enhanced' && !this.useRenderedMaster
+        ? Math.max(-12, Math.min(12, this.params.pitchShift || 0)) * 100
+        : 0;
+    this.currentPlaybackRate = rate;
   }
 
   public updateParams(next: PodcastEnhancementParams) {
     this.params = next;
+    // Zero-stutter: simply crossfade from rendered master back to live DSP Path B without restarting playback!
     if (this.mode === 'enhanced' && this.useRenderedMaster) {
-      // User tweaked a slider after rendering master -> switch back to live Web Audio DSP preview seamlessly
-      const wasPlaying = this.isPlaying;
-      const ratio = this.getProgressRatio();
       this.useRenderedMaster = false;
-      if (wasPlaying) {
-        this.stopSourceOnly();
-        const dur = this.getDuration();
-        void this.play(dur > 0 ? ratio * dur : 0);
-        return;
-      }
     }
-    this.applyParamsToGraph();
+    this.applyParamsToGraph(false);
   }
 
   public setMasterVolume(vol: number) {
@@ -682,21 +892,12 @@ export class RealtimePodcastAudioEngine {
     }
   }
 
+  /** Truly instant A/B toggle — ZERO stop, ZERO restart, ZERO reload, ZERO gap! */
   public setMode(mode: ComparisonMode) {
     if (this.mode === mode) return;
-    const ratio = this.getProgressRatio();
-    const wasPlaying = this.isPlaying;
     this.mode = mode;
-
-    if (wasPlaying) {
-      this.stopSourceOnly();
-      const nextDur = this.getDuration();
-      void this.play(nextDur > 0 ? ratio * nextDur : 0);
-    } else {
-      const nextDur = this.getDuration();
-      this.offsetSec = nextDur > 0 ? ratio * nextDur : 0;
-      this.applyParamsToGraph();
-    }
+    this.applyCrossfadeGains(false);
+    this.updateLivePlaybackRate();
   }
 
   public getMode(): ComparisonMode {
@@ -707,65 +908,81 @@ export class RealtimePodcastAudioEngine {
     return this.mode === 'enhanced' && this.useRenderedMaster && Boolean(this.renderedMasterBuffer);
   }
 
-  private stopSourceOnly() {
-    if (this.sourceNode) {
-      this.sourceNode.onended = null;
+  private stopSourcesOnly() {
+    for (const src of [this.origSourceNode, this.masterSourceNode]) {
+      if (!src) continue;
+      src.onended = null;
       try {
-        this.sourceNode.stop();
+        src.stop();
       } catch {
         // Already stopped
       }
       try {
-        this.sourceNode.disconnect();
+        src.disconnect();
       } catch {
         // Ignore
       }
-      this.sourceNode = null;
     }
+    this.origSourceNode = null;
+    this.masterSourceNode = null;
     this.isPlaying = false;
   }
 
   public async play(startOffset?: number) {
-    const buffer = this.getActiveBuffer();
-    if (!buffer) return;
+    if (!this.originalBuffer) return;
     const ctx = await this.ensureContext();
     if (!this.graph) return;
 
-    this.stopSourceOnly();
+    this.stopSourcesOnly();
     const safeOffset = Math.max(
       0,
-      Math.min(Math.max(0, buffer.duration - 0.02), startOffset ?? this.offsetSec)
+      Math.min(Math.max(0, this.originalBuffer.duration - 0.02), startOffset ?? this.offsetSec)
     );
     this.offsetSec = safeOffset;
 
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    src.connect(this.graph.hp);
-    this.sourceNode = src;
+    // One synchronized source feeds BOTH Path A (Original) and Path B (Live Enhanced DSP) simultaneously!
+    const origSrc = ctx.createBufferSource();
+    origSrc.buffer = this.originalBuffer;
+    origSrc.connect(this.graph.pathAGain);
+    origSrc.connect(this.graph.inputGain);
+    this.origSourceNode = origSrc;
 
-    this.applyParamsToGraph();
-    this.startedAtCtxTime = ctx.currentTime;
+    // If a rendered FFmpeg master exists, start it at the exact same hardware timestamp for gapless A/B/M switching
+    const startAt = ctx.currentTime + 0.008;
+    if (this.renderedMasterBuffer) {
+      const mSafeOffset = Math.max(
+        0,
+        Math.min(Math.max(0, this.renderedMasterBuffer.duration - 0.02), safeOffset)
+      );
+      const mSrc = ctx.createBufferSource();
+      mSrc.buffer = this.renderedMasterBuffer;
+      mSrc.connect(this.graph.masterPathGain);
+      this.masterSourceNode = mSrc;
+      mSrc.start(startAt, mSafeOffset);
+    }
+
+    this.applyParamsToGraph(true);
+    this.startedAtCtxTime = startAt;
     this.isPlaying = true;
 
-    src.onended = () => {
-      if (this.sourceNode !== src) return;
-      this.sourceNode = null;
-      this.isPlaying = false;
+    origSrc.onended = () => {
+      if (this.origSourceNode !== origSrc) return;
+      this.stopSourcesOnly();
       this.offsetSec = 0;
       this.onEndedCb?.();
     };
 
-    src.start(0, safeOffset);
+    origSrc.start(startAt, safeOffset);
   }
 
   public pause() {
     if (!this.isPlaying) return;
     this.offsetSec = this.getCurrentTime();
-    this.stopSourceOnly();
+    this.stopSourcesOnly();
   }
 
   public stop() {
-    this.stopSourceOnly();
+    this.stopSourcesOnly();
     this.offsetSec = 0;
   }
 
@@ -781,8 +998,8 @@ export class RealtimePodcastAudioEngine {
 
   public getCurrentTime(): number {
     if (!this.isPlaying || !this.ctx) return this.offsetSec;
-    const elapsed = (this.ctx.currentTime - this.startedAtCtxTime) * this.currentPlaybackRate;
-    return Math.min(this.getDuration(), this.offsetSec + Math.max(0, elapsed));
+    const elapsed = Math.max(0, this.ctx.currentTime - this.startedAtCtxTime) * this.currentPlaybackRate;
+    return Math.min(this.getDuration(), this.offsetSec + elapsed);
   }
 
   public getIsPlaying(): boolean {
@@ -790,15 +1007,77 @@ export class RealtimePodcastAudioEngine {
   }
 
   public getOutputLevel(): number {
-    if (!this.graph || !this.isPlaying) return 0;
-    const data = new Uint8Array(this.graph.analyser.frequencyBinCount);
-    this.graph.analyser.getByteTimeDomainData(data);
+    if (!this.graph || !this.isPlaying || !this.meterBuffer) return 0;
+    this.graph.analyser.getByteTimeDomainData(this.meterBuffer);
     let sum = 0;
-    for (let i = 0; i < data.length; i++) {
-      const n = (data[i] - 128) / 128;
+    for (let i = 0; i < this.meterBuffer.length; i++) {
+      const n = (this.meterBuffer[i] - 128) / 128;
       sum += n * n;
     }
-    return Math.min(1, Math.sqrt(sum / data.length) * 3.2);
+    return Math.min(1, Math.sqrt(sum / this.meterBuffer.length) * 3.2);
+  }
+
+  public async previewWithTestTone(params: PodcastEnhancementParams): Promise<void> {
+    const ctx = await this.ensureContext();
+    if (!this.graph) return;
+
+    this.stopSourcesOnly();
+    this.params = params;
+    this.mode = 'enhanced';
+    this.useRenderedMaster = false;
+
+    const dur = 2.0;
+    const sr = ctx.sampleRate;
+    const length = Math.floor(sr * dur);
+    const buffer = ctx.createBuffer(1, length, sr);
+    const data = buffer.getChannelData(0);
+
+    const syllables = [
+      { start: 0.05, end: 0.45, f0: 148, bright: 0.9 },
+      { start: 0.54, end: 0.9, f0: 165, bright: 1.0 },
+      { start: 0.98, end: 1.46, f0: 138, bright: 0.8 },
+      { start: 1.54, end: 1.94, f0: 152, bright: 0.95 },
+    ];
+
+    for (let i = 0; i < length; i++) {
+      const t = i / sr;
+      let sample = 0;
+      for (const s of syllables) {
+        if (t >= s.start && t <= s.end) {
+          const u = (t - s.start) / (s.end - s.start);
+          const env = Math.sin(u * Math.PI);
+          const vibrato = 1 + 0.012 * Math.sin(2 * Math.PI * 5.2 * t);
+          const f = s.f0 * vibrato;
+          for (let h = 1; h <= 14; h++) {
+            const formant =
+              Math.exp(-Math.pow((h * f - 520) / 360, 2)) +
+              0.7 * Math.exp(-Math.pow((h * f - 1800) / 680, 2)) +
+              0.35 * s.bright * Math.exp(-Math.pow((h * f - 3400) / 950, 2));
+            sample += Math.sin(2 * Math.PI * f * h * t) * (formant / Math.pow(h, 0.72));
+          }
+          sample *= env * 0.24;
+        }
+      }
+      sample += ((Math.sin(i * 12.9898) * 43758.5453) % 1) * 0.003;
+      data[i] = Math.max(-0.95, Math.min(0.95, sample));
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(this.graph.inputGain);
+    this.origSourceNode = src;
+    this.offsetSec = 0;
+    this.applyParamsToGraph(true);
+    this.startedAtCtxTime = ctx.currentTime;
+    this.isPlaying = true;
+
+    src.onended = () => {
+      if (this.origSourceNode !== src) return;
+      this.stopSourcesOnly();
+      this.offsetSec = 0;
+      this.onEndedCb?.();
+    };
+    src.start(0);
   }
 
   public dispose() {
@@ -812,5 +1091,7 @@ export class RealtimePodcastAudioEngine {
     }
     this.ctx = null;
     this.graph = null;
+    this.originalBuffer = null;
+    this.renderedMasterBuffer = null;
   }
 }

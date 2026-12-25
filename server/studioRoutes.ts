@@ -22,10 +22,12 @@ import {
   type PodcastExportFormat,
 } from "./podcastProcessor.ts";
 import {
+  createPodcastPreset,
   createVoiceProfileRecord,
   deleteAudioPreset,
   deleteAudiobookProject,
   deleteHistoryRecord,
+  deletePodcastPreset,
   deleteTranscriptRecord,
   deleteVoiceProfileRecord,
   getHistoryAudio,
@@ -35,6 +37,7 @@ import {
   listAudioPresets,
   listAudiobooks,
   listHistory,
+  listPodcastPresets,
   listTranscripts,
   listVoiceProfiles,
   purgeUserVoiceData,
@@ -44,6 +47,7 @@ import {
   saveStoredAudio,
   saveTranscriptRecord,
   toggleHistoryFavorite,
+  updatePodcastPreset,
   updateUserSettings,
 } from "./studioDb.ts";
 
@@ -1536,12 +1540,14 @@ Ensure startSec and endSec are monotonically increasing numeric timestamps in se
   // ── Podcast Voice Editing & Enhancement Studio (Real FFmpeg DSP) ──
   router.post("/podcast/enhance", largeJson, async (req: Request, res: Response) => {
     try {
-      const { audioBase64, mimeType, settings, outputFormat, bitrate } = (req.body || {}) as {
+      const { audioBase64, mimeType, settings, outputFormat, bitrate, sampleRate, channels } = (req.body || {}) as {
         audioBase64?: string;
         mimeType?: string;
         settings?: PodcastEnhancementInput;
         outputFormat?: PodcastExportFormat;
         bitrate?: PodcastBitrate;
+        sampleRate?: 44100 | 48000 | 96000;
+        channels?: "mono" | "stereo";
       };
       if (!audioBase64 || typeof audioBase64 !== "string") {
         res.status(400).json({ error: "Please record or upload an audio clip first." });
@@ -1553,6 +1559,8 @@ Ensure startSec and endSec are monotonically increasing numeric timestamps in se
         settings: settings && typeof settings === "object" ? settings : {},
         outputFormat,
         bitrate,
+        sampleRate,
+        channels,
       });
       res.json({
         audioBase64: result.buffer.toString("base64"),
@@ -1561,6 +1569,10 @@ Ensure startSec and endSec are monotonically increasing numeric timestamps in se
         durationSeconds: result.durationSeconds,
         appliedStages: result.appliedStages,
         sizeBytes: result.buffer.length,
+        effectiveSampleRate: result.effectiveSampleRate,
+        effectiveBitrate: result.effectiveBitrate,
+        effectiveChannels: result.effectiveChannels,
+        note: result.note,
       });
     } catch (err) {
       res.status(400).json({
@@ -1571,11 +1583,22 @@ Ensure startSec and endSec are monotonically increasing numeric timestamps in se
 
   router.post("/podcast/export", largeJson, async (req: Request, res: Response) => {
     try {
-      const { audioBase64, mimeType, outputFormat, bitrate, applyEffects, settings } = (req.body || {}) as {
+      const {
+        audioBase64,
+        mimeType,
+        outputFormat,
+        bitrate,
+        sampleRate,
+        channels,
+        applyEffects,
+        settings,
+      } = (req.body || {}) as {
         audioBase64?: string;
         mimeType?: string;
         outputFormat?: PodcastExportFormat;
         bitrate?: PodcastBitrate;
+        sampleRate?: 44100 | 48000 | 96000;
+        channels?: "mono" | "stereo";
         applyEffects?: boolean;
         settings?: PodcastEnhancementInput;
       };
@@ -1583,19 +1606,25 @@ Ensure startSec and endSec are monotonically increasing numeric timestamps in se
         res.status(400).json({ error: "Please record or upload an audio clip to export." });
         return;
       }
+      const allowedFormats = new Set(["mp3", "wav", "wav24", "flac", "aac", "m4a", "ogg"]);
       const safeFormat: PodcastExportFormat =
-        outputFormat === "mp3" || outputFormat === "m4a" || outputFormat === "wav24" || outputFormat === "wav"
-          ? outputFormat
+        typeof outputFormat === "string" && allowedFormats.has(outputFormat)
+          ? (outputFormat as PodcastExportFormat)
           : "mp3";
+      const allowedBitrates = new Set([64, 96, 128, 192, 256, 320]);
       const safeBitrate: PodcastBitrate =
-        bitrate === 128 || bitrate === 192 || bitrate === 256 || bitrate === 320
-          ? bitrate
-          : 192;
+        allowedBitrates.has(Number(bitrate)) ? (Number(bitrate) as PodcastBitrate) : 192;
+      const safeSampleRate: 44100 | 48000 | 96000 =
+        sampleRate === 44100 || sampleRate === 48000 || sampleRate === 96000 ? sampleRate : 48000;
+      const safeChannels: "mono" | "stereo" = channels === "mono" ? "mono" : "stereo";
+
       const result = await exportPodcastAudio({
         audioBase64,
         mimeType,
         outputFormat: safeFormat,
         bitrate: safeBitrate,
+        sampleRate: safeSampleRate,
+        channels: safeChannels,
         applyEffects: Boolean(applyEffects),
         settings: settings && typeof settings === "object" ? settings : undefined,
       });
@@ -1605,12 +1634,72 @@ Ensure startSec and endSec are monotonically increasing numeric timestamps in se
         ext: result.ext,
         durationSeconds: result.durationSeconds,
         sizeBytes: result.buffer.length,
+        effectiveSampleRate: result.effectiveSampleRate,
+        effectiveBitrate: result.effectiveBitrate,
+        effectiveChannels: result.effectiveChannels,
+        note: result.note,
       });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : "Could not export audio file.",
       });
     }
+  });
+
+  // ── Podcast Studio Custom Voice Presets CRUD ──
+  router.get("/podcast/presets", async (req: Request, res: Response) => {
+    const caller = await deps.requireVerifiedCaller(req, res);
+    if (!caller) return;
+    res.json({ presets: listPodcastPresets(caller.uid) });
+  });
+
+  router.post("/podcast/presets", async (req: Request, res: Response) => {
+    const caller = await deps.requireVerifiedCaller(req, res);
+    if (!caller) return;
+    const { name, description, params } = (req.body || {}) as {
+      name?: string;
+      description?: string;
+      params?: Record<string, unknown>;
+    };
+    const cleanName = typeof name === "string" ? name.trim() : "";
+    if (!cleanName) {
+      res.status(400).json({ error: "Preset name is required." });
+      return;
+    }
+    const preset = createPodcastPreset(
+      caller.uid,
+      cleanName,
+      typeof description === "string" ? description : "",
+      params && typeof params === "object" ? params : {}
+    );
+    res.status(201).json({ preset });
+  });
+
+  router.patch("/podcast/presets/:id", async (req: Request, res: Response) => {
+    const caller = await deps.requireVerifiedCaller(req, res);
+    if (!caller) return;
+    const { name, description, params } = (req.body || {}) as {
+      name?: string;
+      description?: string;
+      params?: Record<string, unknown>;
+    };
+    const updated = updatePodcastPreset(caller.uid, paramStr(req.params.id), {
+      name,
+      description,
+      params,
+    });
+    if (!updated) {
+      res.status(404).json({ error: "Custom preset not found." });
+      return;
+    }
+    res.json({ preset: updated });
+  });
+
+  router.delete("/podcast/presets/:id", async (req: Request, res: Response) => {
+    const caller = await deps.requireVerifiedCaller(req, res);
+    if (!caller) return;
+    const deleted = deletePodcastPreset(caller.uid, paramStr(req.params.id));
+    res.json({ deleted });
   });
 
   return router;

@@ -6,6 +6,31 @@ interface UseAudioRecorderOptions {
   onError?: (message: string) => void;
 }
 
+const PCM_CAPTURE_WORKLET_CODE = `
+class CadencePcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._active = true;
+    this.port.onmessage = (ev) => {
+      if (ev.data && typeof ev.data.active === 'boolean') {
+        this._active = ev.data.active;
+      }
+    };
+  }
+  process(inputs) {
+    if (!this._active) return true;
+    const input = inputs[0];
+    if (input && input[0] && input[0].length > 0) {
+      const copy = new Float32Array(input[0].length);
+      copy.set(input[0]);
+      this.port.postMessage(copy, [copy.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('cadence-pcm-capture', CadencePcmCaptureProcessor);
+`;
+
 export function useAudioRecorder({
   onRecordingComplete,
   onError,
@@ -20,9 +45,13 @@ export function useAudioRecorder({
   const mediaChunksRef = useRef<Blob[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const workletUrlRef = useRef<string | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const pcmChunksRef = useRef<Float32Array[]>([]);
+  const levelRef = useRef(0);
+  const lastLevelEmitRef = useRef(0);
   const rafRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
   const usingPcmFallbackRef = useRef(false);
@@ -48,18 +77,36 @@ export function useAudioRecorder({
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    try {
-      processorRef.current?.disconnect();
-    } catch {
-      // Ignore
+    if (workletNodeRef.current) {
+      try {
+        workletNodeRef.current.port.postMessage({ active: false });
+        workletNodeRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      workletNodeRef.current = null;
     }
-    try {
-      sourceNodeRef.current?.disconnect();
-    } catch {
-      // Ignore
+    if (workletUrlRef.current) {
+      URL.revokeObjectURL(workletUrlRef.current);
+      workletUrlRef.current = null;
     }
-    processorRef.current = null;
-    sourceNodeRef.current = null;
+    if (processorRef.current) {
+      try {
+        processorRef.current.onaudioprocess = null;
+        processorRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      processorRef.current = null;
+    }
+    if (sourceNodeRef.current) {
+      try {
+        sourceNodeRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      sourceNodeRef.current = null;
+    }
     analyserRef.current = null;
 
     if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
@@ -72,7 +119,10 @@ export function useAudioRecorder({
       streamRef.current = null;
     }
     recorderRef.current = null;
+    pcmChunksRef.current = [];
+    mediaChunksRef.current = [];
     isPausedRef.current = false;
+    levelRef.current = 0;
     setIsPaused(false);
     setLevel(0);
   }, []);
@@ -82,6 +132,52 @@ export function useAudioRecorder({
       cleanupResources();
     };
   }, [cleanupResources]);
+
+  const attachPcmFallback = useCallback(
+    async (ctx: AudioContext, source: MediaStreamAudioSourceNode) => {
+      usingPcmFallbackRef.current = true;
+      pcmChunksRef.current = [];
+
+      // Prefer off-main-thread AudioWorklet capture to avoid UI stutters
+      if (typeof ctx.audioWorklet?.addModule === 'function' && typeof AudioWorkletNode !== 'undefined') {
+        try {
+          if (!workletUrlRef.current) {
+            workletUrlRef.current = URL.createObjectURL(
+              new Blob([PCM_CAPTURE_WORKLET_CODE], { type: 'application/javascript' })
+            );
+          }
+          await ctx.audioWorklet.addModule(workletUrlRef.current);
+          const node = new AudioWorkletNode(ctx, 'cadence-pcm-capture', {
+            numberOfInputs: 1,
+            numberOfOutputs: 0,
+          });
+          node.port.onmessage = (ev) => {
+            if (!isPausedRef.current && ev.data instanceof Float32Array) {
+              pcmChunksRef.current.push(ev.data);
+            }
+          };
+          source.connect(node);
+          workletNodeRef.current = node;
+          return;
+        } catch {
+          // Fall through to legacy ScriptProcessor only if AudioWorklet fails
+        }
+      }
+
+      if (typeof ctx.createScriptProcessor === 'function') {
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        processorRef.current = processor;
+        processor.onaudioprocess = (ev) => {
+          if (isPausedRef.current) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          pcmChunksRef.current.push(new Float32Array(input));
+        };
+        source.connect(processor);
+        processor.connect(ctx.destination);
+      }
+    },
+    []
+  );
 
   const formatMicError = (err: unknown): string => {
     const domName =
@@ -118,42 +214,54 @@ export function useAudioRecorder({
     }
 
     try {
+      // Request clean natural vocal capture without aggressive browser AGC pumping
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
+          autoGainControl: false,
         },
       });
       streamRef.current = stream;
       discardOnStopRef.current = false;
       isPausedRef.current = false;
       setIsPaused(false);
+      pcmChunksRef.current = [];
+      mediaChunksRef.current = [];
+      usingPcmFallbackRef.current = false;
 
-      // Setup live mic level metering & PCM WAV fallback buffer
+      // Setup lightweight live mic metering
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
-      const ctx = new AudioCtx();
+      const ctx = new AudioCtx({ latencyHint: 'interactive' });
       audioCtxRef.current = ctx;
       if (ctx.state === 'suspended') {
-        await ctx.resume().catch(() => {});
+        void ctx.resume().catch(() => {});
       }
 
       const source = ctx.createMediaStreamSource(stream);
       sourceNodeRef.current = source;
 
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
+      analyser.fftSize = 128;
+      analyser.smoothingTimeConstant = 0.55;
       source.connect(analyser);
       analyserRef.current = analyser;
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      const tickLevel = () => {
+      lastLevelEmitRef.current = 0;
+
+      const tickLevel = (ts: number) => {
         if (!analyserRef.current) return;
         if (isPausedRef.current) {
-          setLevel(0);
+          levelRef.current = 0;
+          if (ts - lastLevelEmitRef.current >= 90) {
+            lastLevelEmitRef.current = ts;
+            setLevel(0);
+          }
         } else {
           analyserRef.current.getByteTimeDomainData(dataArray);
           let sumSq = 0;
@@ -161,24 +269,25 @@ export function useAudioRecorder({
             const norm = (dataArray[i] - 128) / 128;
             sumSq += norm * norm;
           }
-          const rms = Math.sqrt(sumSq / dataArray.length);
-          setLevel(Math.min(1, rms * 3.5));
+          const next = Math.min(1, Math.sqrt(sumSq / dataArray.length) * 3.4);
+          levelRef.current = next;
+          // Throttle React state updates to ~20 Hz so the UI stays responsive even on low-end mobile
+          if (ts - lastLevelEmitRef.current >= 50) {
+            lastLevelEmitRef.current = ts;
+            setLevel(next);
+          }
         }
         rafRef.current = requestAnimationFrame(tickLevel);
       };
       rafRef.current = requestAnimationFrame(tickLevel);
 
-      // Try MediaRecorder first with broad codec fallback; always keep PCM WAV ready as fallback
-      pcmChunksRef.current = [];
-      mediaChunksRef.current = [];
-      usingPcmFallbackRef.current = false;
-
+      // Primary path: streaming MediaRecorder (compact memory even for 30+ minute podcasts)
       let mediaRecorderStarted = false;
       if (typeof MediaRecorder !== 'undefined') {
         const candidates = [
           'audio/webm;codecs=opus',
-          'audio/webm',
           'audio/mp4',
+          'audio/webm',
           'audio/ogg;codecs=opus',
           'audio/ogg',
         ];
@@ -188,9 +297,10 @@ export function useAudioRecorder({
             : false
         );
         try {
-          const recorder = chosenMime
-            ? new MediaRecorder(stream, { mimeType: chosenMime })
-            : new MediaRecorder(stream);
+          const recOpts: MediaRecorderOptions = chosenMime
+            ? { mimeType: chosenMime, audioBitsPerSecond: 128000 }
+            : { audioBitsPerSecond: 128000 };
+          const recorder = new MediaRecorder(stream, recOpts);
 
           recorder.ondataavailable = (ev) => {
             if (ev.data && ev.data.size > 0 && !discardOnStopRef.current) {
@@ -199,12 +309,14 @@ export function useAudioRecorder({
           };
 
           recorder.onerror = () => {
-            usingPcmFallbackRef.current = true;
+            if (!usingPcmFallbackRef.current) {
+              void attachPcmFallback(ctx, source);
+            }
           };
 
           recorder.onstop = async () => {
             const shouldDiscard = discardOnStopRef.current;
-            const sampleRate = ctx.sampleRate || 44100;
+            const sampleRate = ctx.sampleRate || 48000;
             const pcmBackup = pcmChunksRef.current.slice();
             const mediaChunks = mediaChunksRef.current.slice();
             const recMime = recorder.mimeType || chosenMime || 'audio/webm';
@@ -248,28 +360,16 @@ export function useAudioRecorder({
           };
 
           recorderRef.current = recorder;
-          recorder.start(250);
+          recorder.start(500);
           mediaRecorderStarted = true;
         } catch {
           mediaRecorderStarted = false;
         }
       }
 
-      // Attach ScriptProcessor PCM capture (works as universal backup and primary if MediaRecorder fails)
-      if (typeof ctx.createScriptProcessor === 'function') {
-        const processor = ctx.createScriptProcessor(4096, 1, 1);
-        processorRef.current = processor;
-        processor.onaudioprocess = (ev) => {
-          if (isPausedRef.current) return;
-          const input = ev.inputBuffer.getChannelData(0);
-          pcmChunksRef.current.push(new Float32Array(input));
-        };
-        source.connect(processor);
-        processor.connect(ctx.destination);
-      }
-
+      // Only attach PCM capture when MediaRecorder is unavailable/failed — prevents duplicate RAM bloat
       if (!mediaRecorderStarted) {
-        usingPcmFallbackRef.current = true;
+        await attachPcmFallback(ctx, source);
       }
 
       setSeconds(0);
@@ -283,13 +383,15 @@ export function useAudioRecorder({
       cleanupResources();
       errorCbRef.current?.(formatMicError(err));
     }
-  }, [cleanupResources, isRecording]);
+  }, [attachPcmFallback, cleanupResources, isRecording]);
 
   const pauseRecording = useCallback(() => {
     if (!isRecording || isPausedRef.current) return;
     isPausedRef.current = true;
+    levelRef.current = 0;
     setIsPaused(true);
     setLevel(0);
+    workletNodeRef.current?.port.postMessage({ active: false });
     const recorder = recorderRef.current;
     if (recorder && recorder.state === 'recording' && typeof recorder.pause === 'function') {
       try {
@@ -304,6 +406,7 @@ export function useAudioRecorder({
     if (!isRecording || !isPausedRef.current) return;
     isPausedRef.current = false;
     setIsPaused(false);
+    workletNodeRef.current?.port.postMessage({ active: true });
     const recorder = recorderRef.current;
     if (recorder && recorder.state === 'paused' && typeof recorder.resume === 'function') {
       try {
@@ -336,8 +439,7 @@ export function useAudioRecorder({
       return;
     }
 
-    // Direct PCM WAV fallback finish
-    const sampleRate = audioCtxRef.current?.sampleRate || 44100;
+    const sampleRate = audioCtxRef.current?.sampleRate || 48000;
     const pcmBackup = pcmChunksRef.current.slice();
     cleanupResources();
     if (pcmBackup.length === 0) {
@@ -378,6 +480,7 @@ export function useAudioRecorder({
     isPaused,
     seconds,
     level,
+    levelRef,
     startRecording,
     pauseRecording,
     resumeRecording,

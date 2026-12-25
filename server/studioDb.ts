@@ -76,6 +76,18 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_audio_presets_uid ON audio_presets(uid, created_at DESC);
 
+  CREATE TABLE IF NOT EXISTS podcast_presets (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    params_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_podcast_presets_uid ON podcast_presets(uid, updated_at DESC);
+
   CREATE TABLE IF NOT EXISTS audiobooks (
     id TEXT PRIMARY KEY,
     uid TEXT NOT NULL,
@@ -579,6 +591,114 @@ export function saveAudioPreset(
 export function deleteAudioPreset(uid: string, id: string): boolean {
   const res = db
     .prepare("DELETE FROM audio_presets WHERE id = ? AND uid = ?")
+    .run(id, uid);
+  return Number(res.changes) > 0;
+}
+
+// --- Podcast Studio Custom Voice Presets ---
+export interface PodcastPresetRow {
+  id: string;
+  name: string;
+  description: string;
+  params: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function listPodcastPresets(uid: string): PodcastPresetRow[] {
+  const rows = db
+    .prepare(
+      "SELECT * FROM podcast_presets WHERE uid = ? ORDER BY updated_at DESC LIMIT 100"
+    )
+    .all(uid) as Array<Record<string, unknown>>;
+  return rows.map((r) => {
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(String(r.params_json || "{}")) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      description: String(r.description || ""),
+      params: parsed,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  });
+}
+
+export function createPodcastPreset(
+  uid: string,
+  name: string,
+  description: string,
+  params: Record<string, unknown>
+): PodcastPresetRow {
+  const id = `podp-${crypto.randomUUID().slice(0, 10)}`;
+  const now = new Date().toISOString();
+  const safeName = name.trim().slice(0, 64);
+  const safeDesc = description.trim().slice(0, 200);
+  db.prepare(
+    "INSERT INTO podcast_presets (id, uid, name, description, params_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).run(id, uid, safeName, safeDesc, JSON.stringify(params), now, now);
+  return {
+    id,
+    name: safeName,
+    description: safeDesc,
+    params,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function updatePodcastPreset(
+  uid: string,
+  id: string,
+  updates: { name?: string; description?: string; params?: Record<string, unknown> }
+): PodcastPresetRow | null {
+  const existing = db
+    .prepare("SELECT * FROM podcast_presets WHERE id = ? AND uid = ?")
+    .get(id, uid) as Record<string, unknown> | undefined;
+  if (!existing) return null;
+
+  const nextName =
+    typeof updates.name === "string" && updates.name.trim()
+      ? updates.name.trim().slice(0, 64)
+      : String(existing.name);
+  const nextDesc =
+    typeof updates.description === "string"
+      ? updates.description.trim().slice(0, 200)
+      : String(existing.description || "");
+  let existingParams: Record<string, unknown> = {};
+  try {
+    existingParams = JSON.parse(String(existing.params_json || "{}")) as Record<string, unknown>;
+  } catch {
+    existingParams = {};
+  }
+  const nextParams =
+    updates.params && typeof updates.params === "object"
+      ? updates.params
+      : existingParams;
+  const now = new Date().toISOString();
+
+  db.prepare(
+    "UPDATE podcast_presets SET name = ?, description = ?, params_json = ?, updated_at = ? WHERE id = ? AND uid = ?"
+  ).run(nextName, nextDesc, JSON.stringify(nextParams), now, id, uid);
+
+  return {
+    id,
+    name: nextName,
+    description: nextDesc,
+    params: nextParams,
+    createdAt: String(existing.created_at),
+    updatedAt: now,
+  };
+}
+
+export function deletePodcastPreset(uid: string, id: string): boolean {
+  const res = db
+    .prepare("DELETE FROM podcast_presets WHERE id = ? AND uid = ?")
     .run(id, uid);
   return Number(res.changes) > 0;
 }
